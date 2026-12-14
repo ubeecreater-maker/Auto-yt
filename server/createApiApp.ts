@@ -27,9 +27,6 @@ export function createApiApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
-  // Ensure clean initial state loads without throwing on serverless cold starts
-  loadAutomationState();
-
   // =========================================================================
   // 1. STATUS & CONFIGURATION API (/api/status, /api/settings, /api/logs)
   // =========================================================================

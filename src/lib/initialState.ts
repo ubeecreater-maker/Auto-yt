@@ -1,17 +1,34 @@
-import type { AutomationState } from '../types/automation';
+import type { AutomationState, EnvStatusSummary } from '../types/automation';
 import { DEFAULT_PUBLISH_SLOTS_IST } from './sheetSchema';
+
+function getServerEnv(key: string): string {
+  if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
+    return process.env[key]!.trim();
+  }
+  return '';
+}
+
+export function createEmptyEnvStatus(): EnvStatusSummary {
+  return {
+    github_pat_configured: false,
+    youtube_project_1_configured: false,
+    youtube_project_2_configured: false,
+    google_service_account_configured: false,
+    google_sheet_id_env_configured: false,
+  };
+}
 
 /**
  * 100% clean, zero-fake-data initial state.
- * All video rows come exclusively from the user's real connected Google Sheet.
+ * Safe to run in both Node.js/Vercel serverless and browser environments.
  */
 export function createEmptyAutomationState(): AutomationState {
   return {
     version: 2,
     settings: {
-      spreadsheet_id: process.env.GOOGLE_SHEET_ID?.trim() || '',
+      spreadsheet_id: getServerEnv('GOOGLE_SHEET_ID'),
       spreadsheet_title: '',
-      sheet_tab: process.env.GOOGLE_SHEET_TAB?.trim() || 'VideoQueue',
+      sheet_tab: getServerEnv('GOOGLE_SHEET_TAB') || 'VideoQueue',
       channel_niche: '',
       channel_language: 'Hindi / Hinglish',
       daily_shorts_target: 10,

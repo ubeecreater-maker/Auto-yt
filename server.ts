@@ -1,15 +1,14 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/createApiApp';
 
 const PORT = Number(process.env.PORT) || 3000;
+const app = createApiApp();
 
 async function startServer() {
-  const app = createApiApp();
-
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -28,4 +27,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}
+
+export default app;

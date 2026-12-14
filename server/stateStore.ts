@@ -5,13 +5,16 @@ import type { ActivityLogEntry, AutomationState, EnvStatusSummary } from '../src
 import { createEmptyAutomationState } from '../src/lib/initialState';
 import { isValidGitHubSlug } from '../src/lib/sheetSchema';
 
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL);
 const IS_SERVERLESS = Boolean(
-  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
+  IS_VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
 );
-const STATE_DIR = IS_SERVERLESS
-  ? path.join(os.tmpdir(), 'kathaflow-state')
-  : path.resolve(process.cwd(), 'state');
-const STATE_FILE = path.join(STATE_DIR, 'automation_state.json');
+const STATE_FILE = IS_VERCEL
+  ? '/tmp/automation_state.json'
+  : IS_SERVERLESS
+    ? path.join(os.tmpdir(), 'automation_state.json')
+    : path.resolve(process.cwd(), 'state', 'automation_state.json');
+const STATE_DIR = path.dirname(STATE_FILE);
 
 let memoryState: AutomationState | null = null;
 

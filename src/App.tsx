@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActivityLogEntry,
   AutomationState,
   ConnectedSheetInfo,
   EnvStatusSummary,
@@ -37,6 +38,7 @@ import {
   initializeHeadersIfEmpty,
   updateSheetRow,
 } from './lib/googleSheetsClient';
+import { createEmptyAutomationState, createEmptyEnvStatus } from './lib/initialState';
 import { computeSheetQuotaSummary } from './lib/sheetSchema';
 import CommandCenter from './components/CommandCenter';
 import SheetQueueView from './components/SheetQueueView';
@@ -52,6 +54,41 @@ interface StatusResponse {
   envStatus: EnvStatusSummary;
 }
 
+const LOCAL_STATE_KEY = 'kathaflow_automation_state_v2';
+
+function loadLocalFallbackState(): AutomationState {
+  const empty = createEmptyAutomationState();
+  if (typeof window === 'undefined') return empty;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STATE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<AutomationState>;
+    if (parsed && parsed.version === 2 && parsed.settings) {
+      return {
+        ...empty,
+        ...parsed,
+        settings: {
+          ...empty.settings,
+          ...parsed.settings,
+        },
+        logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return empty;
+}
+
+function saveLocalFallbackState(state: AutomationState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'sheet', label: 'Sheet Queue', icon: FileSpreadsheet },
@@ -63,13 +100,15 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Server settings & real activity log state
-  const [serverData, setServerData] = useState<StatusResponse | null>(null);
+  // Server settings & real activity log state (falls back cleanly to localStorage if /api/status fails)
+  const [serverData, setServerData] = useState<StatusResponse>(() => ({
+    state: loadLocalFallbackState(),
+    envStatus: createEmptyEnvStatus(),
+  }));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Google Workspace Auth state (in-memory token only)
+  // Google Workspace Auth state (access token cached strictly in memory — never localStorage)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [isGoogleAuthed, setIsGoogleAuthed] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -93,12 +132,70 @@ export default function App() {
     }, 4500);
   }, []);
 
+  const fetchServerStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/status');
+      if (!res.ok) {
+        throw new Error(`Status endpoint returned HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as StatusResponse;
+      if (!json?.state?.settings) {
+        throw new Error('Unexpected response shape from /api/status');
+      }
+      // Preserve local spreadsheet selection if serverless cold start reset /tmp
+      const local = loadLocalFallbackState();
+      const mergedState: AutomationState = {
+        ...json.state,
+        settings: {
+          ...json.state.settings,
+          spreadsheet_id: json.state.settings.spreadsheet_id || local.settings.spreadsheet_id,
+          spreadsheet_title: json.state.settings.spreadsheet_title || local.settings.spreadsheet_title,
+          sheet_tab: json.state.settings.sheet_tab || local.settings.sheet_tab,
+          channel_niche: json.state.settings.channel_niche || local.settings.channel_niche,
+          github_owner: json.state.settings.github_owner || local.settings.github_owner,
+          github_repo: json.state.settings.github_repo || local.settings.github_repo,
+        },
+        logs: json.state.logs.length > 0 ? json.state.logs : local.logs,
+      };
+      saveLocalFallbackState(mergedState);
+      setServerData({
+        state: mergedState,
+        envStatus: json.envStatus ?? createEmptyEnvStatus(),
+      });
+    } catch {
+      // Seamless localStorage fallback — never block the dashboard or Google Sheets Queue
+      const fallbackState = loadLocalFallbackState();
+      setServerData((prev) => ({
+        state: fallbackState,
+        envStatus: prev?.envStatus ?? createEmptyEnvStatus(),
+      }));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   const recordLog = useCallback(
     async (
-      source: 'sheets' | 'youtube' | 'github' | 'settings',
-      level: 'info' | 'success' | 'warn' | 'error',
+      source: ActivityLogEntry['source'],
+      level: ActivityLogEntry['level'],
       message: string
     ) => {
+      const entry: ActivityLogEntry = {
+        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        source,
+        level,
+        message,
+      };
+      setServerData((prev) => {
+        const nextState: AutomationState = {
+          ...prev.state,
+          logs: [...prev.state.logs.slice(-99), entry],
+        };
+        saveLocalFallbackState(nextState);
+        return { ...prev, state: nextState };
+      });
+
       try {
         await fetch('/api/logs', {
           method: 'POST',
@@ -106,25 +203,11 @@ export default function App() {
           body: JSON.stringify({ source, level, message }),
         });
       } catch {
-        // Non-blocking audit log
+        // Already persisted in local fallback state
       }
     },
     []
   );
-
-  const fetchServerStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/status');
-      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      const json = (await res.json()) as StatusResponse;
-      setServerData(json);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach Studio API.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     void fetchServerStatus();
@@ -146,14 +229,31 @@ export default function App() {
 
   const handleSaveSettings = useCallback(
     async (updates: Partial<SettingsConfig>, silent = false) => {
-      const res = await fetch('/api/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...updates, silent }),
+      // Always persist locally right away so settings survive serverless cold starts or offline API
+      setServerData((prev) => {
+        const nextState: AutomationState = {
+          ...prev.state,
+          settings: {
+            ...prev.state.settings,
+            ...updates,
+          },
+        };
+        saveLocalFallbackState(nextState);
+        return { ...prev, state: nextState };
       });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(json.error || 'Failed to save settings.');
-      await fetchServerStatus();
+
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...updates, silent }),
+        });
+        if (res.ok) {
+          await fetchServerStatus();
+        }
+      } catch {
+        // Local fallback state is already updated cleanly
+      }
     },
     [fetchServerStatus]
   );
@@ -210,7 +310,6 @@ export default function App() {
           'success',
           `Synced "${connected.spreadsheetTitle}" (${connected.selectedTab}): ${loadedRows.length} row(s).`
         );
-        await fetchServerStatus();
       } catch (err) {
         handleAuthError(err);
         throw err;
@@ -218,7 +317,7 @@ export default function App() {
         setIsLoadingSheet(false);
       }
     },
-    [fetchServerStatus, handleAuthError, handleSaveSettings, recordLog, showToast]
+    [handleAuthError, handleSaveSettings, recordLog, showToast]
   );
 
   async function handleGoogleSignIn() {
@@ -229,8 +328,8 @@ export default function App() {
       setIsGoogleAuthed(true);
       showToast(`Signed in as ${user.email || user.displayName || 'Google user'}.`);
 
-      const savedId = serverData?.state.settings.spreadsheet_id;
-      const savedTab = serverData?.state.settings.sheet_tab;
+      const savedId = serverData.state.settings.spreadsheet_id;
+      const savedTab = serverData.state.settings.sheet_tab;
       if (savedId) {
         await connectAndLoadSpreadsheet(savedId, savedTab);
       }
@@ -276,7 +375,6 @@ export default function App() {
         'success',
         `Created new 12-column Google Sheet "${created.spreadsheetTitle}".`
       );
-      await fetchServerStatus();
       showToast(`Created Google Sheet "${created.spreadsheetTitle}" with 12 automation columns.`);
     } catch (err) {
       handleAuthError(err);
@@ -344,7 +442,11 @@ export default function App() {
           rowIndex,
           rowInput
         );
-        await recordLog('sheets', 'info', `Updated row #${rowIndex} ("${rowInput.title}") in Google Sheet.`);
+        await recordLog(
+          'sheets',
+          'info',
+          `Updated row #${rowIndex} ("${rowInput.title}") in Google Sheet.`
+        );
         await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         showToast(`Updated row #${rowIndex} in Google Sheet.`);
       },
@@ -367,7 +469,11 @@ export default function App() {
         const token = getGoogleAccessToken();
         if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
         await clearSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, row.rowIndex);
-        await recordLog('sheets', 'warn', `Cleared row #${row.rowIndex} ("${row.rowId}") in Google Sheet.`);
+        await recordLog(
+          'sheets',
+          'warn',
+          `Cleared row #${row.rowIndex} ("${row.rowId}") in Google Sheet.`
+        );
         await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         showToast(`Cleared row #${row.rowIndex} in Google Sheet.`);
       },
@@ -399,7 +505,12 @@ export default function App() {
         return;
       }
 
-      const updates: Array<{ rowIndex: number; title: string; prev: SheetRowStatus; status: SheetRowStatus }> = [];
+      const updates: Array<{
+        rowIndex: number;
+        title: string;
+        prev: SheetRowStatus;
+        status: SheetRowStatus;
+      }> = [];
       for (const r of rowsWithIds) {
         const liveStatus = json.statuses[r.youtubeVideoId.trim()];
         if (liveStatus && liveStatus !== r.status) {
@@ -414,14 +525,15 @@ export default function App() {
 
       if (updates.length === 0) {
         showToast('All uploaded YouTube video statuses in your Google Sheet are already up to date.');
-        await fetchServerStatus();
         return;
       }
 
       setConfirmDialog({
         title: `Update ${updates.length} Video Status(es) in Google Sheet?`,
         description: `YouTube Data API v3 reported updated publish statuses for ${updates.length} row(s). Confirm to write these live statuses into "${sheetInfo.spreadsheetTitle}".`,
-        details: updates.slice(0, 6).map((u) => `Row #${u.rowIndex} (${u.title}): ${u.prev} → ${u.status}`),
+        details: updates
+          .slice(0, 6)
+          .map((u) => `Row #${u.rowIndex} (${u.title}): ${u.prev} → ${u.status}`),
         confirmLabel: 'Confirm & Write Statuses',
         tone: 'violet',
         onConfirm: async () => {
@@ -442,6 +554,8 @@ export default function App() {
           showToast(`Updated ${updates.length} row status(es) in Google Sheet.`);
         },
       });
+    } catch {
+      showToast('YouTube status check could not reach server API.');
     } finally {
       setIsSyncingYoutube(false);
     }
@@ -467,26 +581,35 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          spreadsheetId: sheetInfo?.spreadsheetId || serverData?.state.settings.spreadsheet_id,
-          sheetTab: sheetInfo?.selectedTab || serverData?.state.settings.sheet_tab,
+          spreadsheetId: sheetInfo?.spreadsheetId || serverData.state.settings.spreadsheet_id,
+          sheetTab: sheetInfo?.selectedTab || serverData.state.settings.sheet_tab,
         }),
       });
       const json = (await res.json()) as { message?: string; error?: string };
       if (!res.ok) {
         showToast(json.error || 'Could not trigger GitHub Actions uploader.');
-        await fetchServerStatus();
         return;
       }
       showToast(json.message || 'Dispatched GitHub Actions YouTube Uploader.');
       await fetchServerStatus();
+    } catch {
+      showToast('Could not reach /api/trigger. Check your server environment settings.');
     } finally {
       setIsDispatching(false);
     }
   }
 
   async function handleClearLogs() {
-    await fetch('/api/logs', { method: 'DELETE' });
-    await fetchServerStatus();
+    setServerData((prev) => {
+      const nextState: AutomationState = { ...prev.state, logs: [] };
+      saveLocalFallbackState(nextState);
+      return { ...prev, state: nextState };
+    });
+    try {
+      await fetch('/api/logs', { method: 'DELETE' });
+    } catch {
+      // Local logs already cleared
+    }
   }
 
   const quota = useMemo(() => computeSheetQuotaSummary(rows), [rows]);
@@ -633,7 +756,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                disabled={isDispatching || !serverData?.state.settings.spreadsheet_id}
+                disabled={isDispatching || !serverData.state.settings.spreadsheet_id}
                 onClick={() => void handleDispatchUploader()}
                 className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap ${
                   activeTab === 'overview'
@@ -674,17 +797,6 @@ export default function App() {
                   className="h-32 rounded-xl bg-[#121216] border border-zinc-800/80 animate-pulse"
                 />
               ))}
-            </div>
-          ) : error || !serverData ? (
-            <div className="p-6 rounded-xl bg-[#121216] border border-rose-500/30 text-sm text-rose-200 space-y-3">
-              <p>{error || 'Failed to load studio state.'}</p>
-              <button
-                type="button"
-                onClick={() => void fetchServerStatus()}
-                className="px-4 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 hover:bg-zinc-800"
-              >
-                Retry Connection
-              </button>
             </div>
           ) : (
             <>

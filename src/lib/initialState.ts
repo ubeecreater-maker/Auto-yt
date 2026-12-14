@@ -20,6 +20,8 @@ export function createEmptyEnvStatus(): EnvStatusSummary {
 
 export const DEFAULT_SPREADSHEET_ID = '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE';
 export const DEFAULT_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_SPREADSHEET_ID}/edit?gid=0#gid=0`;
+export const DEFAULT_GITHUB_OWNER = 'ubeecreater-maker';
+export const DEFAULT_GITHUB_REPO = 'Auto-yt';
 
 /**
  * 100% clean, zero-fake-data initial state.
@@ -36,8 +38,8 @@ export function createEmptyAutomationState(): AutomationState {
       channel_language: 'Hindi / Hinglish',
       daily_shorts_target: 10,
       daily_full_target: 1,
-      github_owner: '',
-      github_repo: '',
+      github_owner: DEFAULT_GITHUB_OWNER,
+      github_repo: DEFAULT_GITHUB_REPO,
       github_branch: 'main',
       youtube_client_1_id: '',
       youtube_client_2_id: '',

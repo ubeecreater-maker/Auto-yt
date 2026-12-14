@@ -2,7 +2,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { ActivityLogEntry, AutomationState, EnvStatusSummary } from '../src/types/automation';
-import { createEmptyAutomationState, DEFAULT_SPREADSHEET_ID } from '../src/lib/initialState';
+import {
+  createEmptyAutomationState,
+  DEFAULT_GITHUB_OWNER,
+  DEFAULT_GITHUB_REPO,
+  DEFAULT_SPREADSHEET_ID,
+} from '../src/lib/initialState';
 import { isValidGitHubSlug } from '../src/lib/sheetSchema';
 
 const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL);
@@ -63,6 +68,12 @@ export function loadAutomationState(): AutomationState {
         if (!parsed.settings.spreadsheet_id) {
           parsed.settings.spreadsheet_id =
             process.env.GOOGLE_SHEET_ID?.trim() || DEFAULT_SPREADSHEET_ID;
+        }
+        if (!parsed.settings.github_owner) {
+          parsed.settings.github_owner = DEFAULT_GITHUB_OWNER;
+        }
+        if (!parsed.settings.github_repo) {
+          parsed.settings.github_repo = DEFAULT_GITHUB_REPO;
         }
         memoryState = parsed;
         return memoryState;

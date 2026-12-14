@@ -8,18 +8,22 @@ on:
     types: [run-sheet-uploader]
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Action Mode (check-only = Full System Self-Check, upload = Check + Upload Ready Videos)'
+        required: true
+        default: 'check-only'
+        type: choice
+        options:
+          - check-only
+          - upload
       spreadsheet_id:
-        description: 'Optional Google Sheet ID override'
+        description: 'Optional Google Sheet ID override (defaults to your linked sheet)'
         required: false
         default: ''
       sheet_tab:
-        description: 'Optional Sheet Tab name override'
+        description: 'Optional Sheet Tab name override (auto-detected if blank)'
         required: false
         default: ''
-      skip_youtube_upload:
-        description: 'Dry run without uploading to YouTube'
-        required: false
-        default: 'false'
 
 jobs:
   upload-from-sheet:
@@ -40,7 +44,7 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Upload Ready Videos from Google Sheet to YouTube
+      - name: Run Full System Self-Check & YouTube Auto-Uploader
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_SHEET_ID: ${{ github.event.client_payload.spreadsheet_id || github.event.inputs.spreadsheet_id || secrets.GOOGLE_SHEET_ID || '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE' }}
@@ -51,5 +55,5 @@ jobs:
           YOUTUBE_CLIENT_2_ID: ${{ secrets.YOUTUBE_CLIENT_2_ID }}
           YOUTUBE_CLIENT_2_SECRET: ${{ secrets.YOUTUBE_CLIENT_2_SECRET }}
           YOUTUBE_CLIENT_2_REFRESH_TOKEN: ${{ secrets.YOUTUBE_CLIENT_2_REFRESH_TOKEN }}
-          SKIP_YOUTUBE_UPLOAD: ${{ github.event.inputs.skip_youtube_upload || 'false' }}
+          CHECK_ONLY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'check-only' && 'true' || 'false' }}
         run: python3 worker/sheet_uploader.py

@@ -193,9 +193,16 @@ describe('Google Sheets Schema & Parsing', () => {
       extractSpreadsheetId(userUrl),
       '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE'
     );
-    const { createEmptyAutomationState, DEFAULT_SPREADSHEET_ID } = await import('./initialState');
+    const {
+      createEmptyAutomationState,
+      DEFAULT_GITHUB_OWNER,
+      DEFAULT_GITHUB_REPO,
+      DEFAULT_SPREADSHEET_ID,
+    } = await import('./initialState');
     const state = createEmptyAutomationState();
     assert.equal(state.settings.spreadsheet_id, DEFAULT_SPREADSHEET_ID);
     assert.equal(DEFAULT_SPREADSHEET_ID, '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE');
+    assert.equal(state.settings.github_owner, DEFAULT_GITHUB_OWNER);
+    assert.equal(state.settings.github_repo, DEFAULT_GITHUB_REPO);
   });
 });

@@ -43,6 +43,8 @@ import {
 import {
   createEmptyAutomationState,
   createEmptyEnvStatus,
+  DEFAULT_GITHUB_OWNER,
+  DEFAULT_GITHUB_REPO,
   DEFAULT_SPREADSHEET_ID,
 } from './lib/initialState';
 import { computeSheetQuotaSummary } from './lib/sheetSchema';
@@ -78,6 +80,8 @@ function loadLocalFallbackState(): AutomationState {
           ...parsed.settings,
           spreadsheet_id: parsed.settings.spreadsheet_id || empty.settings.spreadsheet_id,
           sheet_tab: parsed.settings.sheet_tab || empty.settings.sheet_tab,
+          github_owner: parsed.settings.github_owner || empty.settings.github_owner,
+          github_repo: parsed.settings.github_repo || empty.settings.github_repo,
         },
         logs: Array.isArray(parsed.logs) ? parsed.logs : [],
       };
@@ -164,8 +168,10 @@ export default function App() {
           spreadsheet_title: json.state.settings.spreadsheet_title || local.settings.spreadsheet_title,
           sheet_tab: json.state.settings.sheet_tab || local.settings.sheet_tab,
           channel_niche: json.state.settings.channel_niche || local.settings.channel_niche,
-          github_owner: json.state.settings.github_owner || local.settings.github_owner,
-          github_repo: json.state.settings.github_repo || local.settings.github_repo,
+          github_owner:
+            json.state.settings.github_owner || local.settings.github_owner || DEFAULT_GITHUB_OWNER,
+          github_repo:
+            json.state.settings.github_repo || local.settings.github_repo || DEFAULT_GITHUB_REPO,
         },
         logs: json.state.logs.length > 0 ? json.state.logs : local.logs,
       };

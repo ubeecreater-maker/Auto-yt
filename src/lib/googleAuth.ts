@@ -1,9 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -25,6 +27,28 @@ provider.setCustomParameters({ prompt: 'select_account' });
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 
+function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent
+  );
+}
+
+export function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code;
+  const rawMessage = err instanceof Error ? err.message : String(err);
+
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `[${code}] Domain "${host}" is not authorized in Firebase project "${firebaseConfig.projectId}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+
+  if (code) {
+    return `[${code}] ${rawMessage}`;
+  }
+  return rawMessage || 'Unknown Google Sign-In error.';
+}
+
 export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: (user: User | null) => void
@@ -44,16 +68,92 @@ export function initGoogleAuth(
   });
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+/**
+ * Completes a pending mobile `signInWithRedirect` flow on page load.
+ * Caches the Google Sheets OAuth access token strictly in memory.
+ */
+export async function completeGoogleRedirectSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+} | null> {
+  try {
+    isSigningIn = true;
+    const result = await getRedirectResult(auth);
+    if (!result) return null;
+
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error(
+        'Redirect sign-in completed, but Google did not return a Sheets access token. Please try signing in again.'
+      );
+    }
+
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: unknown) {
+    throw new Error(formatAuthError(err));
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+/**
+ * Explicitly starts a full-page redirect Google Sign-In flow (mobile-friendly).
+ */
+export async function googleSignInWithRedirect(): Promise<void> {
+  try {
+    isSigningIn = true;
+    await signInWithRedirect(auth, provider);
+  } catch (err: unknown) {
+    isSigningIn = false;
+    throw new Error(formatAuthError(err));
+  }
+}
+
+const POPUP_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/cancelled-popup-request',
+  'auth/web-storage-unsupported',
+]);
+
+/**
+ * Primary Google Sign-In with automatic mobile-friendly `signInWithRedirect` fallback
+ * when popups are blocked or fail on mobile browsers.
+ * Returns `null` when a redirect navigation has been initiated.
+ */
+export async function googleSignIn(): Promise<{ user: User; accessToken: string } | null> {
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Google Sign-In did not return a Google Sheets access token. Please try again.');
+      throw new Error(
+        'Google Sign-In did not return a Google Sheets access token. Please try again.'
+      );
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    const shouldFallbackToRedirect =
+      (code !== undefined && POPUP_FALLBACK_CODES.has(code)) ||
+      (isMobileBrowser() &&
+        code !== 'auth/unauthorized-domain' &&
+        code !== 'auth/network-request-failed');
+
+    if (shouldFallbackToRedirect) {
+      try {
+        await signInWithRedirect(auth, provider);
+        return null;
+      } catch (redirectErr: unknown) {
+        throw new Error(
+          `Popup failed (${formatAuthError(err)}) and redirect fallback also failed (${formatAuthError(redirectErr)}).`
+        );
+      }
+    }
+
+    throw new Error(formatAuthError(err));
   } finally {
     isSigningIn = false;
   }

@@ -22,8 +22,10 @@ import type {
 } from './types/automation';
 import {
   clearCachedAccessToken,
+  completeGoogleRedirectSignIn,
   getGoogleAccessToken,
   googleSignIn,
+  googleSignInWithRedirect,
   googleSignOut,
   initGoogleAuth,
 } from './lib/googleAuth';
@@ -112,6 +114,7 @@ export default function App() {
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [isGoogleAuthed, setIsGoogleAuthed] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Live Google Sheets state (ZERO fake data — empty until real sheet syncs)
   const [sheetInfo, setSheetInfo] = useState<ConnectedSheetInfo | null>(null);
@@ -213,19 +216,6 @@ export default function App() {
     void fetchServerStatus();
   }, [fetchServerStatus]);
 
-  useEffect(() => {
-    const unsubscribe = initGoogleAuth(
-      (user) => {
-        setGoogleUser(user);
-        setIsGoogleAuthed(true);
-      },
-      (user) => {
-        setGoogleUser(user);
-        setIsGoogleAuthed(false);
-      }
-    );
-    return unsubscribe;
-  }, []);
 
   const handleSaveSettings = useCallback(
     async (updates: Partial<SettingsConfig>, silent = false) => {
@@ -320,13 +310,64 @@ export default function App() {
     [handleAuthError, handleSaveSettings, recordLog, showToast]
   );
 
+  useEffect(() => {
+    let active = true;
+
+    void (async () => {
+      try {
+        const redirectResult = await completeGoogleRedirectSignIn();
+        if (!active || !redirectResult) return;
+        setGoogleUser(redirectResult.user);
+        setIsGoogleAuthed(true);
+        setAuthError(null);
+        showToast(
+          `Signed in as ${redirectResult.user.email || redirectResult.user.displayName || 'Google user'}.`
+        );
+        const local = loadLocalFallbackState();
+        if (local.settings.spreadsheet_id) {
+          await connectAndLoadSpreadsheet(
+            local.settings.spreadsheet_id,
+            local.settings.sheet_tab
+          );
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Google redirect sign-in failed.';
+        setAuthError(msg);
+      }
+    })();
+
+    const unsubscribe = initGoogleAuth(
+      (user) => {
+        setGoogleUser(user);
+        setIsGoogleAuthed(true);
+      },
+      (user) => {
+        setGoogleUser(user);
+        setIsGoogleAuthed(false);
+      }
+    );
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [connectAndLoadSpreadsheet, showToast]);
+
   async function handleGoogleSignIn() {
     setIsSigningIn(true);
+    setAuthError(null);
     try {
-      const { user } = await googleSignIn();
-      setGoogleUser(user);
+      const result = await googleSignIn();
+      if (!result) {
+        // Redirect flow started on mobile / popup-blocked browser
+        showToast('Redirecting to Google Sign-In...');
+        return;
+      }
+      setGoogleUser(result.user);
       setIsGoogleAuthed(true);
-      showToast(`Signed in as ${user.email || user.displayName || 'Google user'}.`);
+      showToast(
+        `Signed in as ${result.user.email || result.user.displayName || 'Google user'}.`
+      );
 
       const savedId = serverData.state.settings.spreadsheet_id;
       const savedTab = serverData.state.settings.sheet_tab;
@@ -334,8 +375,23 @@ export default function App() {
         await connectAndLoadSpreadsheet(savedId, savedTab);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      setAuthError(msg);
+      showToast(msg);
     } finally {
+      setIsSigningIn(false);
+    }
+  }
+
+  async function handleRedirectSignIn() {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      showToast('Redirecting to Google Sign-In...');
+      await googleSignInWithRedirect();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Redirect Sign-In failed.';
+      setAuthError(msg);
       setIsSigningIn(false);
     }
   }
@@ -772,6 +828,38 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto">
+          {authError && (
+            <div
+              role="alert"
+              className="mb-4 px-4 py-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs sm:text-sm text-rose-100 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-rose-200">Google Sign-In Error</div>
+                  <p className="font-mono text-xs text-rose-100/90 break-words">{authError}</p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss sign-in error"
+                  onClick={() => setAuthError(null)}
+                  className="text-rose-300 hover:text-white shrink-0 p-1"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleRedirectSignIn()}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  Try Mobile Redirect Sign-In
+                </button>
+              </div>
+            </div>
+          )}
+
           {toast && (
             <div
               role="status"

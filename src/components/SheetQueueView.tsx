@@ -35,6 +35,7 @@ import VideoPreviewModal from './VideoPreviewModal';
 
 interface SheetQueueViewProps {
   isGoogleAuthed: boolean;
+  hasServerSheetBridge: boolean;
   isSigningIn: boolean;
   sheetInfo: ConnectedSheetInfo | null;
   savedSpreadsheetId: string;
@@ -84,6 +85,7 @@ function makeBlankRow(nextNumber: number): SheetVideoRowInput {
 
 export default function SheetQueueView({
   isGoogleAuthed,
+  hasServerSheetBridge,
   isSigningIn,
   sheetInfo,
   savedSpreadsheetId,
@@ -244,7 +246,7 @@ export default function SheetQueueView({
 
   return (
     <div className="space-y-6">
-      {!isGoogleAuthed && sheetInfo && (
+      {!isGoogleAuthed && !hasServerSheetBridge && sheetInfo && (
         <div className="bg-[#121216] border border-amber-500/30 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="text-xs text-zinc-300 leading-relaxed">
             <span className="font-semibold text-amber-300">Read &amp; Upload mode active:</span>{' '}

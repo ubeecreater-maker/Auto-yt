@@ -1,6 +1,16 @@
 import crypto from 'node:crypto';
-import type { ConnectedSheetInfo, SheetVideoRow } from '../src/types/automation.js';
-import { extractSpreadsheetId, parseSheetValuesToRows } from '../src/lib/sheetSchema.js';
+import type {
+  ConnectedSheetInfo,
+  SheetRowStatus,
+  SheetVideoRow,
+  SheetVideoRowInput,
+} from '../src/types/automation.js';
+import {
+  extractSpreadsheetId,
+  parseSheetValuesToRows,
+  rowToSheetValues,
+  SHEET_HEADERS,
+} from '../src/lib/sheetSchema.js';
 
 interface ServiceAccountJson {
   client_email?: string;
@@ -8,7 +18,7 @@ interface ServiceAccountJson {
   token_uri?: string;
 }
 
-const SHEETS_READONLY_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+const SHEETS_RW_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 
 let cachedSaToken: { token: string; expiresAt: number } | null = null;
@@ -19,6 +29,10 @@ function base64UrlEncode(input: string | Buffer): string {
     .replace(/=/g, '')
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
+}
+
+function escapeTabName(tabName: string): string {
+  return tabName.replace(/'/g, "''");
 }
 
 function parseServiceAccountFromEnv(): ServiceAccountJson | null {
@@ -49,7 +63,7 @@ async function getServiceAccountAccessToken(): Promise<string> {
   const claim = base64UrlEncode(
     JSON.stringify({
       iss: sa.client_email,
-      scope: SHEETS_READONLY_SCOPE,
+      scope: SHEETS_RW_SCOPE,
       aud: tokenUri,
       iat: now,
       exp: now + 3600,
@@ -129,8 +143,7 @@ export async function readSpreadsheetWithServiceAccount(
     availableTabs[0] ||
     'VideoQueue';
 
-  const escapedTab = selectedTab.replace(/'/g, "''");
-  const range = encodeURIComponent(`'${escapedTab}'!A1:L500`);
+  const range = encodeURIComponent(`'${escapeTabName(selectedTab)}'!A1:L500`);
   const valuesRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}`,
     {
@@ -157,4 +170,146 @@ export async function readSpreadsheetWithServiceAccount(
     },
     rows,
   };
+}
+
+export async function appendRowWithServiceAccount(
+  spreadsheetIdOrUrl: string,
+  tabName: string,
+  row: SheetVideoRowInput
+): Promise<void> {
+  const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+  if (!spreadsheetId) throw new Error('Invalid Google Spreadsheet ID.');
+
+  const accessToken = await getServiceAccountAccessToken();
+  const escapedTab = escapeTabName(tabName);
+
+  // Initialize headers if row 1 is empty
+  const headerRange = encodeURIComponent(`'${escapedTab}'!A1:L1`);
+  const headerRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${headerRange}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (headerRes.ok) {
+    const headerJson = (await headerRes.json()) as { values?: string[][] };
+    const firstRow = headerJson.values?.[0] ?? [];
+    if (!firstRow.some((c) => String(c ?? '').trim().length > 0)) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${headerRange}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [[...SHEET_HEADERS]] }),
+        }
+      );
+    }
+  }
+
+  const appendRange = encodeURIComponent(`'${escapedTab}'!A:L`);
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [rowToSheetValues(row)] }),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Google Sheets append error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
+}
+
+export async function updateRowWithServiceAccount(
+  spreadsheetIdOrUrl: string,
+  tabName: string,
+  rowIndex: number,
+  row: SheetVideoRowInput
+): Promise<void> {
+  const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+  if (!spreadsheetId) throw new Error('Invalid Google Spreadsheet ID.');
+
+  const accessToken = await getServiceAccountAccessToken();
+  const range = encodeURIComponent(`'${escapeTabName(tabName)}'!A${rowIndex}:L${rowIndex}`);
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [rowToSheetValues(row)] }),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Google Sheets update error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
+}
+
+export async function clearRowWithServiceAccount(
+  spreadsheetIdOrUrl: string,
+  tabName: string,
+  rowIndex: number
+): Promise<void> {
+  const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+  if (!spreadsheetId) throw new Error('Invalid Google Spreadsheet ID.');
+
+  const accessToken = await getServiceAccountAccessToken();
+  const range = encodeURIComponent(`'${escapeTabName(tabName)}'!A${rowIndex}:L${rowIndex}`);
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}:clear`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Google Sheets clear error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
+}
+
+export async function batchUpdateStatusesWithServiceAccount(
+  spreadsheetIdOrUrl: string,
+  tabName: string,
+  updates: Array<{ rowIndex: number; status: SheetRowStatus }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+  if (!spreadsheetId) throw new Error('Invalid Google Spreadsheet ID.');
+
+  const accessToken = await getServiceAccountAccessToken();
+  const escapedTab = escapeTabName(tabName);
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: updates.map((u) => ({
+          range: `'${escapedTab}'!J${u.rowIndex}`,
+          values: [[u.status]],
+        })),
+      }),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Google Sheets batch update error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
 }

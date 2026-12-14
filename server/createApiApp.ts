@@ -11,12 +11,21 @@ import {
   checkYoutubeVideoStatuses,
   fetchConnectedChannel,
 } from './youtubeService.js';
-import { readSpreadsheetWithServiceAccount } from './serviceAccountSheets.js';
+import {
+  appendRowWithServiceAccount,
+  batchUpdateStatusesWithServiceAccount,
+  clearRowWithServiceAccount,
+  readSpreadsheetWithServiceAccount,
+  updateRowWithServiceAccount,
+} from './serviceAccountSheets.js';
 import {
   extractSpreadsheetId,
   formatIstDateString,
   isValidGitHubSlug,
+  normalizeStatus,
+  validateSheetRowInput,
 } from '../src/lib/sheetSchema.js';
+import type { SheetRowStatus, SheetVideoRowInput } from '../src/types/automation.js';
 
 /**
  * Shared Express API app used by both:
@@ -83,6 +92,106 @@ export function createApiApp(): express.Express {
         ok: false,
         configured: true,
         error: err instanceof Error ? err.message : 'Failed to read Google Sheet via Service Account.',
+      });
+    }
+  });
+
+  app.post('/api/sheets/mutate', async (req, res) => {
+    const state = loadAutomationState();
+    const envStatus = getEnvStatus();
+    if (!envStatus.google_service_account_configured) {
+      return res.status(400).json({
+        ok: false,
+        configured: false,
+        error: 'GOOGLE_SERVICE_ACCOUNT_JSON is not configured in server environment variables.',
+      });
+    }
+
+    const body = req.body ?? {};
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    const rawSpreadsheetId =
+      typeof body.spreadsheetId === 'string' && body.spreadsheetId.trim()
+        ? body.spreadsheetId.trim()
+        : state.settings.spreadsheet_id;
+    const spreadsheetId = extractSpreadsheetId(rawSpreadsheetId);
+    const sheetTab =
+      typeof body.sheetTab === 'string' && body.sheetTab.trim()
+        ? body.sheetTab.trim().slice(0, 80)
+        : state.settings.sheet_tab || 'VideoQueue';
+
+    if (!spreadsheetId) {
+      return res.status(400).json({ ok: false, error: 'Invalid or missing Google Spreadsheet ID.' });
+    }
+
+    const sanitizeRowInput = (raw: unknown): SheetVideoRowInput | null => {
+      if (!raw || typeof raw !== 'object') return null;
+      const obj = raw as Record<string, unknown>;
+      return {
+        rowId: String(obj.rowId ?? '').trim().slice(0, 60),
+        dateIst: String(obj.dateIst ?? '').trim(),
+        format: obj.format === 'Full' ? 'Full' : 'Short',
+        title: String(obj.title ?? '').trim(),
+        description: String(obj.description ?? '').trim().slice(0, 5000),
+        tags: String(obj.tags ?? '').trim().slice(0, 500),
+        videoUrl: String(obj.videoUrl ?? '').trim(),
+        thumbnailUrl: String(obj.thumbnailUrl ?? '').trim(),
+        scheduledTimeIst: String(obj.scheduledTimeIst ?? '').trim(),
+        status: normalizeStatus(String(obj.status ?? 'Ready')),
+        youtubeVideoId: String(obj.youtubeVideoId ?? '').trim().slice(0, 32),
+        notes: String(obj.notes ?? '').trim().slice(0, 500),
+      };
+    };
+
+    try {
+      if (action === 'append') {
+        const rowInput = sanitizeRowInput(body.row);
+        if (!rowInput) return res.status(400).json({ ok: false, error: 'Row payload is required.' });
+        const validationErr = validateSheetRowInput(rowInput);
+        if (validationErr) return res.status(400).json({ ok: false, error: validationErr });
+        await appendRowWithServiceAccount(spreadsheetId, sheetTab, rowInput);
+      } else if (action === 'update') {
+        const rowIndex = Number(body.rowIndex);
+        if (!Number.isInteger(rowIndex) || rowIndex < 2 || rowIndex > 5000) {
+          return res.status(400).json({ ok: false, error: 'Valid rowIndex (2–5000) is required.' });
+        }
+        const rowInput = sanitizeRowInput(body.row);
+        if (!rowInput) return res.status(400).json({ ok: false, error: 'Row payload is required.' });
+        const validationErr = validateSheetRowInput(rowInput);
+        if (validationErr) return res.status(400).json({ ok: false, error: validationErr });
+        await updateRowWithServiceAccount(spreadsheetId, sheetTab, rowIndex, rowInput);
+      } else if (action === 'clear') {
+        const rowIndex = Number(body.rowIndex);
+        if (!Number.isInteger(rowIndex) || rowIndex < 2 || rowIndex > 5000) {
+          return res.status(400).json({ ok: false, error: 'Valid rowIndex (2–5000) is required.' });
+        }
+        await clearRowWithServiceAccount(spreadsheetId, sheetTab, rowIndex);
+      } else if (action === 'batchStatus') {
+        const rawUpdates = Array.isArray(body.updates) ? body.updates : [];
+        const validUpdates: Array<{ rowIndex: number; status: SheetRowStatus }> = [];
+        for (const item of rawUpdates.slice(0, 100)) {
+          const rowIndex = Number((item as { rowIndex?: unknown })?.rowIndex);
+          if (!Number.isInteger(rowIndex) || rowIndex < 2 || rowIndex > 5000) continue;
+          const status = normalizeStatus(String((item as { status?: unknown })?.status ?? ''));
+          validUpdates.push({ rowIndex, status });
+        }
+        if (validUpdates.length === 0) {
+          return res.status(400).json({ ok: false, error: 'At least one valid row status update is required.' });
+        }
+        await batchUpdateStatusesWithServiceAccount(spreadsheetId, sheetTab, validUpdates);
+      } else {
+        return res.status(400).json({ ok: false, error: 'Unsupported sheet mutation action.' });
+      }
+
+      const refreshed = await readSpreadsheetWithServiceAccount(spreadsheetId, sheetTab);
+      return res.json({
+        ok: true,
+        sheetInfo: refreshed.sheetInfo,
+        rows: refreshed.rows,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to update Google Sheet via Service Account.',
       });
     }
   });

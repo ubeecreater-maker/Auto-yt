@@ -54,6 +54,8 @@ import GeminiTaskGuideView from './components/GeminiTaskGuideView';
 import SettingsVaultView from './components/SettingsVaultView';
 import GoogleSignInButton from './components/GoogleSignInButton';
 import ConfirmActionModal, { type ConfirmDialogState } from './components/ConfirmActionModal';
+import PWAInstallButton from './components/PWAInstallButton';
+import OfflineIndicator from './components/OfflineIndicator';
 import { formatApiFailureMessage, parseJsonSafe } from './lib/safeFetch';
 
 type TabKey = 'overview' | 'sheet' | 'gemini-task' | 'settings';
@@ -378,10 +380,58 @@ export default function App() {
     [showToast]
   );
 
+  const hasServerSheetBridge = serverData.envStatus.google_service_account_configured;
+  const hasPersistentSheetAccess = isGoogleAuthed || hasServerSheetBridge;
+
+  const mutateSheetViaServiceAccount = useCallback(async (payload: Record<string, unknown>) => {
+    const res = await fetch('/api/sheets/mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const parsed = await parseJsonSafe<{
+      ok?: boolean;
+      sheetInfo?: ConnectedSheetInfo;
+      rows?: SheetVideoRow[];
+      error?: string;
+    }>(res);
+    if (!parsed.data) {
+      throw new Error(
+        formatApiFailureMessage(parsed.status, parsed.rawText, 'Google Sheet update failed.')
+      );
+    }
+    if (!parsed.ok || !parsed.data.ok) {
+      throw new Error(parsed.data.error || 'Google Sheet update failed.');
+    }
+    if (parsed.data.sheetInfo && Array.isArray(parsed.data.rows)) {
+      setSheetInfo(parsed.data.sheetInfo);
+      setRows(parsed.data.rows);
+      saveCachedSheetSnapshot(parsed.data.sheetInfo, parsed.data.rows);
+    }
+  }, []);
+
   const connectAndLoadSpreadsheet = useCallback(
     async (spreadsheetId: string, preferredTab?: string) => {
       const token = getGoogleAccessToken();
       if (!token) {
+        if (hasServerSheetBridge) {
+          setIsLoadingSheet(true);
+          try {
+            const ok = await fetchSheetViaServiceAccount(spreadsheetId, preferredTab, true);
+            if (ok) {
+              await handleSaveSettings(
+                {
+                  spreadsheet_id: spreadsheetId,
+                  ...(preferredTab ? { sheet_tab: preferredTab } : {}),
+                },
+                true
+              );
+              return;
+            }
+          } finally {
+            setIsLoadingSheet(false);
+          }
+        }
         setIsGoogleAuthed(false);
         showToast('Please sign in with Google to access Google Sheets.');
         return;
@@ -425,7 +475,14 @@ export default function App() {
         setIsLoadingSheet(false);
       }
     },
-    [handleAuthError, handleSaveSettings, recordLog, showToast]
+    [
+      fetchSheetViaServiceAccount,
+      handleAuthError,
+      handleSaveSettings,
+      hasServerSheetBridge,
+      recordLog,
+      showToast,
+    ]
   );
 
   useEffect(() => {
@@ -605,11 +662,21 @@ export default function App() {
       tone: 'violet',
       onConfirm: async () => {
         const token = getGoogleAccessToken();
-        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-        await initializeHeadersIfEmpty(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab);
-        await appendSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, rowInput);
+        if (token) {
+          await initializeHeadersIfEmpty(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+          await appendSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, rowInput);
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        } else if (hasServerSheetBridge) {
+          await mutateSheetViaServiceAccount({
+            action: 'append',
+            spreadsheetId: sheetInfo.spreadsheetId,
+            sheetTab: sheetInfo.selectedTab,
+            row: rowInput,
+          });
+        } else {
+          throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        }
         await recordLog('sheets', 'success', `Added row "${rowInput.title}" to Google Sheet.`);
-        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         showToast(`Appended "${rowInput.title}" to Google Sheet.`);
       },
     });
@@ -629,20 +696,31 @@ export default function App() {
       tone: 'violet',
       onConfirm: async () => {
         const token = getGoogleAccessToken();
-        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-        await updateSheetRow(
-          token,
-          sheetInfo.spreadsheetId,
-          sheetInfo.selectedTab,
-          rowIndex,
-          rowInput
-        );
+        if (token) {
+          await updateSheetRow(
+            token,
+            sheetInfo.spreadsheetId,
+            sheetInfo.selectedTab,
+            rowIndex,
+            rowInput
+          );
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        } else if (hasServerSheetBridge) {
+          await mutateSheetViaServiceAccount({
+            action: 'update',
+            spreadsheetId: sheetInfo.spreadsheetId,
+            sheetTab: sheetInfo.selectedTab,
+            rowIndex,
+            row: rowInput,
+          });
+        } else {
+          throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        }
         await recordLog(
           'sheets',
           'info',
           `Updated row #${rowIndex} ("${rowInput.title}") in Google Sheet.`
         );
-        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         showToast(`Updated row #${rowIndex} in Google Sheet.`);
       },
     });
@@ -662,14 +740,24 @@ export default function App() {
       tone: 'danger',
       onConfirm: async () => {
         const token = getGoogleAccessToken();
-        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-        await clearSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, row.rowIndex);
+        if (token) {
+          await clearSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, row.rowIndex);
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        } else if (hasServerSheetBridge) {
+          await mutateSheetViaServiceAccount({
+            action: 'clear',
+            spreadsheetId: sheetInfo.spreadsheetId,
+            sheetTab: sheetInfo.selectedTab,
+            rowIndex: row.rowIndex,
+          });
+        } else {
+          throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        }
         await recordLog(
           'sheets',
           'warn',
           `Cleared row #${row.rowIndex} ("${row.rowId}") in Google Sheet.`
         );
-        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         showToast(`Cleared row #${row.rowIndex} in Google Sheet.`);
       },
     });
@@ -733,19 +821,30 @@ export default function App() {
         tone: 'violet',
         onConfirm: async () => {
           const token = getGoogleAccessToken();
-          if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-          await batchUpdateSheetStatuses(
-            token,
-            sheetInfo.spreadsheetId,
-            sheetInfo.selectedTab,
-            updates.map((u) => ({ rowIndex: u.rowIndex, status: u.status }))
-          );
+          const statusUpdates = updates.map((u) => ({ rowIndex: u.rowIndex, status: u.status }));
+          if (token) {
+            await batchUpdateSheetStatuses(
+              token,
+              sheetInfo.spreadsheetId,
+              sheetInfo.selectedTab,
+              statusUpdates
+            );
+            await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+          } else if (hasServerSheetBridge) {
+            await mutateSheetViaServiceAccount({
+              action: 'batchStatus',
+              spreadsheetId: sheetInfo.spreadsheetId,
+              sheetTab: sheetInfo.selectedTab,
+              updates: statusUpdates,
+            });
+          } else {
+            throw new GoogleSheetsAuthError('Please sign in with Google again.');
+          }
           await recordLog(
             'youtube',
             'success',
             `Wrote ${updates.length} live YouTube status update(s) back to Google Sheet.`
           );
-          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
           showToast(`Updated ${updates.length} row status(es) in Google Sheet.`);
         },
       });
@@ -830,16 +929,26 @@ export default function App() {
       tone: 'violet',
       onConfirm: async () => {
         const token = getGoogleAccessToken();
-        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-        await batchUpdateSheetStatuses(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, [
-          { rowIndex: row.rowIndex, status: 'Ready' },
-        ]);
+        if (token) {
+          await batchUpdateSheetStatuses(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, [
+            { rowIndex: row.rowIndex, status: 'Ready' },
+          ]);
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        } else if (hasServerSheetBridge) {
+          await mutateSheetViaServiceAccount({
+            action: 'batchStatus',
+            spreadsheetId: sheetInfo.spreadsheetId,
+            sheetTab: sheetInfo.selectedTab,
+            updates: [{ rowIndex: row.rowIndex, status: 'Ready' }],
+          });
+        } else {
+          throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        }
         await recordLog(
           'sheets',
           'info',
           `Reset Row #${row.rowIndex} ("${row.title}") to Ready for immediate retry.`
         );
-        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         await handleDispatchUploader('upload', row.rowIndex);
       },
     });
@@ -860,19 +969,30 @@ export default function App() {
       tone: 'violet',
       onConfirm: async () => {
         const token = getGoogleAccessToken();
-        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
-        await batchUpdateSheetStatuses(
-          token,
-          sheetInfo.spreadsheetId,
-          sheetInfo.selectedTab,
-          failedRows.map((r) => ({ rowIndex: r.rowIndex, status: 'Ready' }))
-        );
+        const updates = failedRows.map((r) => ({ rowIndex: r.rowIndex, status: 'Ready' as const }));
+        if (token) {
+          await batchUpdateSheetStatuses(
+            token,
+            sheetInfo.spreadsheetId,
+            sheetInfo.selectedTab,
+            updates
+          );
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        } else if (hasServerSheetBridge) {
+          await mutateSheetViaServiceAccount({
+            action: 'batchStatus',
+            spreadsheetId: sheetInfo.spreadsheetId,
+            sheetTab: sheetInfo.selectedTab,
+            updates,
+          });
+        } else {
+          throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        }
         await recordLog(
           'sheets',
           'info',
           `Reset ${failedRows.length} failed row(s) back to Ready and triggered uploader.`
         );
-        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
         await handleDispatchUploader('upload');
       },
     });
@@ -930,21 +1050,27 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-zinc-800/80 text-xs space-y-2">
+        <div className="p-4 border-t border-zinc-800/80 text-xs space-y-3">
+          <PWAInstallButton />
+
           {googleUser ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="text-zinc-300 font-medium truncate">
                 {googleUser.email || googleUser.displayName}
               </div>
-              {!isGoogleAuthed && (
-                <button
-                  type="button"
-                  disabled={isSigningIn}
-                  onClick={() => void handleGoogleSignIn()}
-                  className="text-violet-400 hover:text-violet-300 font-medium block text-left disabled:opacity-50"
-                >
-                  {isSigningIn ? 'Reconnecting...' : 'Reconnect Sheets (1 tap)'}
-                </button>
+              {hasServerSheetBridge ? (
+                <div className="text-[11px] text-emerald-400">Persistent Sheet sync active</div>
+              ) : (
+                !isGoogleAuthed && (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="text-violet-400 hover:text-violet-300 font-medium block text-left disabled:opacity-50"
+                  >
+                    {isSigningIn ? 'Reconnecting...' : 'Reconnect Sheets (1 tap)'}
+                  </button>
+                )
               )}
               <button
                 type="button"
@@ -953,6 +1079,18 @@ export default function App() {
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Sign out</span>
+              </button>
+            </div>
+          ) : hasServerSheetBridge ? (
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-emerald-400">Google Sheet auto-synced</div>
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="text-zinc-400 hover:text-zinc-100 text-[11px] underline underline-offset-2 disabled:opacity-50"
+              >
+                {isSigningIn ? 'Signing in...' : 'Sign in with Google (optional)'}
               </button>
             </div>
           ) : (
@@ -1012,13 +1150,34 @@ export default function App() {
                 );
               })}
             </nav>
+            <div className="p-4 border-t border-zinc-800 text-xs space-y-3">
+              <PWAInstallButton />
+              {googleUser && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-300 truncate">
+                    {googleUser.email || googleUser.displayName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void handleGoogleSignOut();
+                    }}
+                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100 shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </aside>
         </div>
       )}
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 px-4 sm:px-6 border-b border-zinc-800/80 bg-[#09090b]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4">
+        <header className="h-14 px-4 sm:px-6 border-b border-zinc-800/80 bg-[#09090b]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1035,8 +1194,9 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {!isGoogleAuthed ? (
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            {!hasPersistentSheetAccess ? (
               <GoogleSignInButton
                 onClick={() => void handleGoogleSignIn()}
                 disabled={isSigningIn}
@@ -1157,6 +1317,7 @@ export default function App() {
               {activeTab === 'sheet' && (
                 <SheetQueueView
                   isGoogleAuthed={isGoogleAuthed}
+                  hasServerSheetBridge={hasServerSheetBridge}
                   isSigningIn={isSigningIn}
                   sheetInfo={sheetInfo}
                   savedSpreadsheetId={serverData.state.settings.spreadsheet_id}
@@ -1206,6 +1367,8 @@ export default function App() {
         onCancel={() => !confirmBusy && setConfirmDialog(null)}
         onProceed={() => void handleProceedConfirm()}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

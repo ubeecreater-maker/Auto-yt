@@ -269,7 +269,7 @@ export default function CommandCenter({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {isGoogleAuthed && sheetInfo && (
+            {sheetInfo && (
               <button
                 type="button"
                 disabled={isSyncingSheet}
@@ -398,6 +398,11 @@ export default function CommandCenter({
                 <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                   {readyWithVideoCount}/{readyCount} playable
+                </span>
+              ) : sheetInfo ? (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  All caught up
                 </span>
               ) : (
                 <span className="text-xs text-zinc-500">Sign in to audit rows</span>

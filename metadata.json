@@ -1,0 +1,6 @@
+{
+  "name": "KathaFlow Studio",
+  "description": "Autonomous AI YouTube Channel Automation Platform producing 10 daily Hindi Shorts and 1 full compilation episode with Gemini, animated SVGs, and Dual-Project quota-managed scheduling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

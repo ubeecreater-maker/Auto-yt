@@ -1,0 +1,764 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  FileSpreadsheet,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Rocket,
+  Settings,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type {
+  AutomationState,
+  ConnectedSheetInfo,
+  EnvStatusSummary,
+  SettingsConfig,
+  SheetRowStatus,
+  SheetVideoRow,
+  SheetVideoRowInput,
+} from './types/automation';
+import {
+  clearCachedAccessToken,
+  getGoogleAccessToken,
+  googleSignIn,
+  googleSignOut,
+  initGoogleAuth,
+} from './lib/googleAuth';
+import {
+  appendSheetRow,
+  batchUpdateSheetStatuses,
+  clearSheetRow,
+  createAutomationSpreadsheet,
+  fetchSheetRows,
+  fetchSpreadsheetMetadata,
+  GoogleSheetsAuthError,
+  initializeHeadersIfEmpty,
+  updateSheetRow,
+} from './lib/googleSheetsClient';
+import { computeSheetQuotaSummary } from './lib/sheetSchema';
+import CommandCenter from './components/CommandCenter';
+import SheetQueueView from './components/SheetQueueView';
+import GeminiTaskGuideView from './components/GeminiTaskGuideView';
+import SettingsVaultView from './components/SettingsVaultView';
+import GoogleSignInButton from './components/GoogleSignInButton';
+import ConfirmActionModal, { type ConfirmDialogState } from './components/ConfirmActionModal';
+
+type TabKey = 'overview' | 'sheet' | 'gemini-task' | 'settings';
+
+interface StatusResponse {
+  state: AutomationState;
+  envStatus: EnvStatusSummary;
+}
+
+const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'sheet', label: 'Sheet Queue', icon: FileSpreadsheet },
+  { key: 'gemini-task', label: 'Gemini Task Setup', icon: Sparkles },
+  { key: 'settings', label: 'Settings & Vault', icon: Settings },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Server settings & real activity log state
+  const [serverData, setServerData] = useState<StatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Google Workspace Auth state (in-memory token only)
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [isGoogleAuthed, setIsGoogleAuthed] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  // Live Google Sheets state (ZERO fake data — empty until real sheet syncs)
+  const [sheetInfo, setSheetInfo] = useState<ConnectedSheetInfo | null>(null);
+  const [rows, setRows] = useState<SheetVideoRow[]>([]);
+  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [isCreatingSheet, setIsCreatingSheet] = useState(false);
+  const [isSyncingYoutube, setIsSyncingYoutube] = useState(false);
+  const [isDispatching, setIsDispatching] = useState(false);
+
+  // Mandatory explicit confirmation modal for all mutating/deleting Google Sheets calls
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === message ? null : curr));
+    }, 4500);
+  }, []);
+
+  const recordLog = useCallback(
+    async (
+      source: 'sheets' | 'youtube' | 'github' | 'settings',
+      level: 'info' | 'success' | 'warn' | 'error',
+      message: string
+    ) => {
+      try {
+        await fetch('/api/logs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source, level, message }),
+        });
+      } catch {
+        // Non-blocking audit log
+      }
+    },
+    []
+  );
+
+  const fetchServerStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/status');
+      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+      const json = (await res.json()) as StatusResponse;
+      setServerData(json);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reach Studio API.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchServerStatus();
+  }, [fetchServerStatus]);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user) => {
+        setGoogleUser(user);
+        setIsGoogleAuthed(true);
+      },
+      (user) => {
+        setGoogleUser(user);
+        setIsGoogleAuthed(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const handleSaveSettings = useCallback(
+    async (updates: Partial<SettingsConfig>, silent = false) => {
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...updates, silent }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Failed to save settings.');
+      await fetchServerStatus();
+    },
+    [fetchServerStatus]
+  );
+
+  const handleAuthError = useCallback(
+    (err: unknown) => {
+      if (err instanceof GoogleSheetsAuthError) {
+        clearCachedAccessToken();
+        setIsGoogleAuthed(false);
+        showToast(err.message);
+      } else {
+        showToast(err instanceof Error ? err.message : 'Google Sheets request failed.');
+      }
+    },
+    [showToast]
+  );
+
+  const connectAndLoadSpreadsheet = useCallback(
+    async (spreadsheetId: string, preferredTab?: string) => {
+      const token = getGoogleAccessToken();
+      if (!token) {
+        setIsGoogleAuthed(false);
+        showToast('Please sign in with Google to access Google Sheets.');
+        return;
+      }
+
+      setIsLoadingSheet(true);
+      try {
+        const meta = await fetchSpreadsheetMetadata(token, spreadsheetId);
+        const tabToUse =
+          preferredTab && meta.availableTabs.includes(preferredTab)
+            ? preferredTab
+            : meta.selectedTab;
+
+        const loadedRows = await fetchSheetRows(token, meta.spreadsheetId, tabToUse);
+        const connected: ConnectedSheetInfo = {
+          ...meta,
+          selectedTab: tabToUse,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        setSheetInfo(connected);
+        setRows(loadedRows);
+
+        await handleSaveSettings(
+          {
+            spreadsheet_id: connected.spreadsheetId,
+            spreadsheet_title: connected.spreadsheetTitle,
+            sheet_tab: connected.selectedTab,
+          },
+          true
+        );
+        await recordLog(
+          'sheets',
+          'success',
+          `Synced "${connected.spreadsheetTitle}" (${connected.selectedTab}): ${loadedRows.length} row(s).`
+        );
+        await fetchServerStatus();
+      } catch (err) {
+        handleAuthError(err);
+        throw err;
+      } finally {
+        setIsLoadingSheet(false);
+      }
+    },
+    [fetchServerStatus, handleAuthError, handleSaveSettings, recordLog, showToast]
+  );
+
+  async function handleGoogleSignIn() {
+    setIsSigningIn(true);
+    try {
+      const { user } = await googleSignIn();
+      setGoogleUser(user);
+      setIsGoogleAuthed(true);
+      showToast(`Signed in as ${user.email || user.displayName || 'Google user'}.`);
+
+      const savedId = serverData?.state.settings.spreadsheet_id;
+      const savedTab = serverData?.state.settings.sheet_tab;
+      if (savedId) {
+        await connectAndLoadSpreadsheet(savedId, savedTab);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  }
+
+  async function handleGoogleSignOut() {
+    await googleSignOut();
+    setGoogleUser(null);
+    setIsGoogleAuthed(false);
+    setSheetInfo(null);
+    setRows([]);
+    showToast('Signed out of Google Sheets.');
+  }
+
+  async function handleCreateSpreadsheet(title: string) {
+    const token = getGoogleAccessToken();
+    if (!token) {
+      setIsGoogleAuthed(false);
+      showToast('Please sign in with Google first.');
+      return;
+    }
+
+    setIsCreatingSheet(true);
+    try {
+      const created = await createAutomationSpreadsheet(token, title);
+      setSheetInfo(created);
+      setRows([]);
+      await handleSaveSettings(
+        {
+          spreadsheet_id: created.spreadsheetId,
+          spreadsheet_title: created.spreadsheetTitle,
+          sheet_tab: created.selectedTab,
+        },
+        true
+      );
+      await recordLog(
+        'sheets',
+        'success',
+        `Created new 12-column Google Sheet "${created.spreadsheetTitle}".`
+      );
+      await fetchServerStatus();
+      showToast(`Created Google Sheet "${created.spreadsheetTitle}" with 12 automation columns.`);
+    } catch (err) {
+      handleAuthError(err);
+      throw err;
+    } finally {
+      setIsCreatingSheet(false);
+    }
+  }
+
+  async function handleSelectTab(tabName: string) {
+    if (!sheetInfo) return;
+    await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, tabName);
+  }
+
+  async function handleRefreshSheet() {
+    if (!sheetInfo) return;
+    await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+    showToast('Refreshed rows from Google Sheets.');
+  }
+
+  // Confirmation-gated Google Sheet mutations
+  function requestAddRow(rowInput: SheetVideoRowInput) {
+    if (!sheetInfo) return;
+    setConfirmDialog({
+      title: 'Append New Video Row to Google Sheet?',
+      description: `This will append 1 new row to tab "${sheetInfo.selectedTab}" in "${sheetInfo.spreadsheetTitle}".`,
+      details: [
+        `Title: ${rowInput.title}`,
+        `Format: ${rowInput.format} · Schedule: ${rowInput.dateIst} ${rowInput.scheduledTimeIst} IST`,
+        `Status: ${rowInput.status}`,
+      ],
+      confirmLabel: 'Confirm & Append Row',
+      tone: 'violet',
+      onConfirm: async () => {
+        const token = getGoogleAccessToken();
+        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        await initializeHeadersIfEmpty(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        await appendSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, rowInput);
+        await recordLog('sheets', 'success', `Added row "${rowInput.title}" to Google Sheet.`);
+        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        showToast(`Appended "${rowInput.title}" to Google Sheet.`);
+      },
+    });
+  }
+
+  function requestEditRow(rowIndex: number, rowInput: SheetVideoRowInput) {
+    if (!sheetInfo) return;
+    setConfirmDialog({
+      title: `Update Row #${rowIndex} in Google Sheet?`,
+      description: `This will overwrite cells A${rowIndex}:L${rowIndex} in "${sheetInfo.spreadsheetTitle}" (${sheetInfo.selectedTab}).`,
+      details: [
+        `Row ID: ${rowInput.rowId}`,
+        `Title: ${rowInput.title}`,
+        `Schedule: ${rowInput.dateIst} ${rowInput.scheduledTimeIst} IST · Status: ${rowInput.status}`,
+      ],
+      confirmLabel: 'Confirm & Update Row',
+      tone: 'violet',
+      onConfirm: async () => {
+        const token = getGoogleAccessToken();
+        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        await updateSheetRow(
+          token,
+          sheetInfo.spreadsheetId,
+          sheetInfo.selectedTab,
+          rowIndex,
+          rowInput
+        );
+        await recordLog('sheets', 'info', `Updated row #${rowIndex} ("${rowInput.title}") in Google Sheet.`);
+        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        showToast(`Updated row #${rowIndex} in Google Sheet.`);
+      },
+    });
+  }
+
+  function requestDeleteRow(row: SheetVideoRow) {
+    if (!sheetInfo) return;
+    setConfirmDialog({
+      title: `Clear Row #${row.rowIndex} from Google Sheet?`,
+      description: `This will permanently clear all data in cells A${row.rowIndex}:L${row.rowIndex} in "${sheetInfo.spreadsheetTitle}" (${sheetInfo.selectedTab}).`,
+      details: [
+        `Row ID: ${row.rowId}`,
+        `Title: ${row.title || '(Untitled)'}`,
+        `Status: ${row.status}`,
+      ],
+      confirmLabel: 'Clear Row in Sheet',
+      tone: 'danger',
+      onConfirm: async () => {
+        const token = getGoogleAccessToken();
+        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        await clearSheetRow(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, row.rowIndex);
+        await recordLog('sheets', 'warn', `Cleared row #${row.rowIndex} ("${row.rowId}") in Google Sheet.`);
+        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        showToast(`Cleared row #${row.rowIndex} in Google Sheet.`);
+      },
+    });
+  }
+
+  async function requestSyncYoutubeToSheet() {
+    if (!sheetInfo) return;
+    const rowsWithIds = rows.filter((r) => r.youtubeVideoId.trim().length > 0);
+    if (rowsWithIds.length === 0) {
+      showToast('No uploaded YouTube Video IDs exist in your sheet yet.');
+      return;
+    }
+
+    setIsSyncingYoutube(true);
+    try {
+      const res = await fetch('/api/youtube/check-videos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoIds: rowsWithIds.map((r) => r.youtubeVideoId) }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        statuses?: Record<string, SheetRowStatus>;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.statuses) {
+        showToast(json.error || 'YouTube status check failed.');
+        return;
+      }
+
+      const updates: Array<{ rowIndex: number; title: string; prev: SheetRowStatus; status: SheetRowStatus }> = [];
+      for (const r of rowsWithIds) {
+        const liveStatus = json.statuses[r.youtubeVideoId.trim()];
+        if (liveStatus && liveStatus !== r.status) {
+          updates.push({
+            rowIndex: r.rowIndex,
+            title: r.title,
+            prev: r.status,
+            status: liveStatus,
+          });
+        }
+      }
+
+      if (updates.length === 0) {
+        showToast('All uploaded YouTube video statuses in your Google Sheet are already up to date.');
+        await fetchServerStatus();
+        return;
+      }
+
+      setConfirmDialog({
+        title: `Update ${updates.length} Video Status(es) in Google Sheet?`,
+        description: `YouTube Data API v3 reported updated publish statuses for ${updates.length} row(s). Confirm to write these live statuses into "${sheetInfo.spreadsheetTitle}".`,
+        details: updates.slice(0, 6).map((u) => `Row #${u.rowIndex} (${u.title}): ${u.prev} → ${u.status}`),
+        confirmLabel: 'Confirm & Write Statuses',
+        tone: 'violet',
+        onConfirm: async () => {
+          const token = getGoogleAccessToken();
+          if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+          await batchUpdateSheetStatuses(
+            token,
+            sheetInfo.spreadsheetId,
+            sheetInfo.selectedTab,
+            updates.map((u) => ({ rowIndex: u.rowIndex, status: u.status }))
+          );
+          await recordLog(
+            'youtube',
+            'success',
+            `Wrote ${updates.length} live YouTube status update(s) back to Google Sheet.`
+          );
+          await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+          showToast(`Updated ${updates.length} row status(es) in Google Sheet.`);
+        },
+      });
+    } finally {
+      setIsSyncingYoutube(false);
+    }
+  }
+
+  async function handleProceedConfirm() {
+    if (!confirmDialog) return;
+    setConfirmBusy(true);
+    try {
+      await confirmDialog.onConfirm();
+      setConfirmDialog(null);
+    } catch (err) {
+      handleAuthError(err);
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function handleDispatchUploader() {
+    setIsDispatching(true);
+    try {
+      const res = await fetch('/api/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          spreadsheetId: sheetInfo?.spreadsheetId || serverData?.state.settings.spreadsheet_id,
+          sheetTab: sheetInfo?.selectedTab || serverData?.state.settings.sheet_tab,
+        }),
+      });
+      const json = (await res.json()) as { message?: string; error?: string };
+      if (!res.ok) {
+        showToast(json.error || 'Could not trigger GitHub Actions uploader.');
+        await fetchServerStatus();
+        return;
+      }
+      showToast(json.message || 'Dispatched GitHub Actions YouTube Uploader.');
+      await fetchServerStatus();
+    } finally {
+      setIsDispatching(false);
+    }
+  }
+
+  async function handleClearLogs() {
+    await fetch('/api/logs', { method: 'DELETE' });
+    await fetchServerStatus();
+  }
+
+  const quota = useMemo(() => computeSheetQuotaSummary(rows), [rows]);
+  const activeNavMeta = NAV_ITEMS.find((n) => n.key === activeTab) ?? NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen bg-[#09090b] text-zinc-100 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-[248px] lg:shrink-0 border-r border-zinc-800/80 bg-[#09090b] sticky top-0 h-screen">
+        <div className="h-14 px-5 flex items-center border-b border-zinc-800/80">
+          <span className="font-display text-base font-bold tracking-tight text-zinc-100 whitespace-nowrap">
+            KathaFlow Studio
+          </span>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1" aria-label="Studio navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setActiveTab(item.key)}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/50 border border-transparent'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${active ? 'text-violet-400' : 'text-zinc-500'}`}
+                  aria-hidden="true"
+                />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-zinc-800/80 text-xs space-y-2">
+          {isGoogleAuthed && googleUser ? (
+            <div className="space-y-2">
+              <div className="text-zinc-300 font-medium truncate">
+                {googleUser.email || googleUser.displayName}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignOut()}
+                className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-zinc-100"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          ) : (
+            <div className="text-zinc-500">
+              Google Sheets: <span className="text-zinc-400">Not signed in</span>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/70"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-64 max-w-[80vw] bg-[#09090b] border-r border-zinc-800 flex flex-col h-full">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-zinc-800">
+              <span className="font-display text-base font-bold text-zinc-100">
+                KathaFlow Studio
+              </span>
+              <button
+                type="button"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-2 text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+            <nav className="p-3 space-y-1 flex-1" aria-label="Mobile navigation">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.key);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg text-sm font-medium ${
+                      active
+                        ? 'bg-zinc-900 text-zinc-100 border border-zinc-800'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${active ? 'text-violet-400' : 'text-zinc-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-14 px-4 sm:px-6 border-b border-zinc-800/80 bg-[#09090b]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 -ml-2 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900"
+            >
+              <Menu className="w-5 h-5" aria-hidden="true" />
+            </button>
+            <div className="flex items-center gap-2 text-sm truncate">
+              <span className="text-zinc-500 hidden sm:inline">Sheet Automation</span>
+              <span className="text-zinc-600 hidden sm:inline" aria-hidden="true">/</span>
+              <h1 className="font-semibold text-zinc-100 truncate">{activeNavMeta.label}</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!isGoogleAuthed ? (
+              <GoogleSignInButton
+                onClick={() => void handleGoogleSignIn()}
+                disabled={isSigningIn}
+                label={isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+              />
+            ) : (
+              <button
+                type="button"
+                disabled={isDispatching || !serverData?.state.settings.spreadsheet_id}
+                onClick={() => void handleDispatchUploader()}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap ${
+                  activeTab === 'overview'
+                    ? 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100'
+                    : 'bg-violet-600 hover:bg-violet-500 text-white'
+                }`}
+              >
+                <Rocket className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isDispatching ? 'Dispatching...' : 'Run Uploader'}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto">
+          {toast && (
+            <div
+              role="status"
+              className="mb-4 px-4 py-3 rounded-lg bg-[#121216] border border-violet-500/40 text-sm text-zinc-100 flex items-center justify-between gap-4"
+            >
+              <span>{toast}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setToast(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-32 rounded-xl bg-[#121216] border border-zinc-800/80 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : error || !serverData ? (
+            <div className="p-6 rounded-xl bg-[#121216] border border-rose-500/30 text-sm text-rose-200 space-y-3">
+              <p>{error || 'Failed to load studio state.'}</p>
+              <button
+                type="button"
+                onClick={() => void fetchServerStatus()}
+                className="px-4 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 hover:bg-zinc-800"
+              >
+                Retry Connection
+              </button>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <CommandCenter
+                  isGoogleAuthed={isGoogleAuthed}
+                  googleUserEmail={googleUser?.email || null}
+                  isSigningIn={isSigningIn}
+                  sheetInfo={sheetInfo}
+                  rows={rows}
+                  quota={quota}
+                  settings={serverData.state.settings}
+                  envStatus={serverData.envStatus}
+                  logs={serverData.state.logs}
+                  lastDispatchAt={serverData.state.last_dispatch_at}
+                  isSyncingSheet={isLoadingSheet}
+                  isDispatching={isDispatching}
+                  onGoogleSignIn={() => void handleGoogleSignIn()}
+                  onRefreshSheet={() => void handleRefreshSheet()}
+                  onDispatchUploader={() => void handleDispatchUploader()}
+                  onClearLogs={() => void handleClearLogs()}
+                  onNavigateTab={(tab) => setActiveTab(tab)}
+                />
+              )}
+
+              {activeTab === 'sheet' && (
+                <SheetQueueView
+                  isGoogleAuthed={isGoogleAuthed}
+                  isSigningIn={isSigningIn}
+                  sheetInfo={sheetInfo}
+                  savedSpreadsheetId={serverData.state.settings.spreadsheet_id}
+                  rows={rows}
+                  isLoadingSheet={isLoadingSheet}
+                  isCreatingSheet={isCreatingSheet}
+                  isSyncingYoutube={isSyncingYoutube}
+                  onGoogleSignIn={() => void handleGoogleSignIn()}
+                  onConnectSpreadsheet={(id) => connectAndLoadSpreadsheet(id)}
+                  onCreateSpreadsheet={handleCreateSpreadsheet}
+                  onSelectTab={handleSelectTab}
+                  onRefreshRows={handleRefreshSheet}
+                  onRequestAddRow={requestAddRow}
+                  onRequestEditRow={requestEditRow}
+                  onRequestDeleteRow={requestDeleteRow}
+                  onRequestSyncYoutubeToSheet={requestSyncYoutubeToSheet}
+                />
+              )}
+
+              {activeTab === 'gemini-task' && (
+                <GeminiTaskGuideView
+                  settings={serverData.state.settings}
+                  sheetInfo={sheetInfo}
+                  onSaveSettings={(updates) => handleSaveSettings(updates)}
+                />
+              )}
+
+              {activeTab === 'settings' && (
+                <SettingsVaultView
+                  settings={serverData.state.settings}
+                  envStatus={serverData.envStatus}
+                  onSaveSettings={(updates) => handleSaveSettings(updates)}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Mandatory Confirmation Dialog for all Google Sheets write/update/delete calls */}
+      <ConfirmActionModal
+        dialog={confirmDialog}
+        busy={confirmBusy}
+        onCancel={() => !confirmBusy && setConfirmDialog(null)}
+        onProceed={() => void handleProceedConfirm()}
+      />
+    </div>
+  );
+}

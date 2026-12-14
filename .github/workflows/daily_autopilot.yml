@@ -1,0 +1,55 @@
+name: Google Sheet to YouTube Auto-Uploader
+
+on:
+  schedule:
+    # 01:30 UTC = 07:00 AM IST every day (runs after overnight Gemini Tasks fill the Google Sheet)
+    - cron: '30 1 * * *'
+  repository_dispatch:
+    types: [run-sheet-uploader]
+  workflow_dispatch:
+    inputs:
+      spreadsheet_id:
+        description: 'Optional Google Sheet ID override'
+        required: false
+        default: ''
+      sheet_tab:
+        description: 'Optional Sheet Tab name override'
+        required: false
+        default: ''
+      skip_youtube_upload:
+        description: 'Dry run without uploading to YouTube'
+        required: false
+        default: 'false'
+
+jobs:
+  upload-from-sheet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Upload Ready Videos from Google Sheet to YouTube
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_SHEET_ID: ${{ github.event.client_payload.spreadsheet_id || github.event.inputs.spreadsheet_id || secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SHEET_TAB: ${{ github.event.client_payload.sheet_tab || github.event.inputs.sheet_tab || secrets.GOOGLE_SHEET_TAB || 'VideoQueue' }}
+          YOUTUBE_CLIENT_1_ID: ${{ secrets.YOUTUBE_CLIENT_1_ID }}
+          YOUTUBE_CLIENT_1_SECRET: ${{ secrets.YOUTUBE_CLIENT_1_SECRET }}
+          YOUTUBE_CLIENT_1_REFRESH_TOKEN: ${{ secrets.YOUTUBE_CLIENT_1_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_2_ID: ${{ secrets.YOUTUBE_CLIENT_2_ID }}
+          YOUTUBE_CLIENT_2_SECRET: ${{ secrets.YOUTUBE_CLIENT_2_SECRET }}
+          YOUTUBE_CLIENT_2_REFRESH_TOKEN: ${{ secrets.YOUTUBE_CLIENT_2_REFRESH_TOKEN }}
+          SKIP_YOUTUBE_UPLOAD: ${{ github.event.inputs.skip_youtube_upload || 'false' }}
+        run: python3 worker/sheet_uploader.py

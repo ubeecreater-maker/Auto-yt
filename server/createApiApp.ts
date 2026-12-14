@@ -1,0 +1,464 @@
+import 'dotenv/config';
+import express from 'express';
+import {
+  appendActivityLog,
+  dispatchSheetUploaderWorkflow,
+  getEnvStatus,
+  loadAutomationState,
+  saveAutomationState,
+} from './stateStore';
+import {
+  checkYoutubeVideoStatuses,
+  fetchConnectedChannel,
+} from './youtubeService';
+import {
+  extractSpreadsheetId,
+  formatIstDateString,
+  isValidGitHubSlug,
+} from '../src/lib/sheetSchema';
+
+/**
+ * Shared Express API app used by both:
+ *  - Vercel Serverless Function (`api/index.ts`, no app.listen)
+ *  - Local / Node.js Server (`server.ts`, listens on PORT 3000 with Vite middleware)
+ */
+export function createApiApp(): express.Express {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  // Ensure clean initial state loads without throwing on serverless cold starts
+  loadAutomationState();
+
+  // =========================================================================
+  // 1. STATUS & CONFIGURATION API (/api/status, /api/settings, /api/logs)
+  // =========================================================================
+  app.get('/api/status', (_req, res) => {
+    try {
+      const state = loadAutomationState();
+      const envStatus = getEnvStatus();
+      res.json({
+        state,
+        envStatus,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load automation settings.',
+      });
+    }
+  });
+
+  app.patch('/api/settings', (req, res) => {
+    const state = loadAutomationState();
+    const body = req.body ?? {};
+
+    const nextGithubOwner =
+      typeof body.github_owner === 'string' ? body.github_owner.trim() : state.settings.github_owner;
+    const nextGithubRepo =
+      typeof body.github_repo === 'string' ? body.github_repo.trim() : state.settings.github_repo;
+
+    if (nextGithubOwner && !isValidGitHubSlug(nextGithubOwner)) {
+      return res.status(400).json({ error: 'GitHub owner contains invalid characters.' });
+    }
+    if (nextGithubRepo && !isValidGitHubSlug(nextGithubRepo)) {
+      return res.status(400).json({ error: 'GitHub repository name contains invalid characters.' });
+    }
+
+    let nextSheetId = state.settings.spreadsheet_id;
+    if (typeof body.spreadsheet_id === 'string') {
+      const trimmed = body.spreadsheet_id.trim();
+      if (!trimmed) {
+        nextSheetId = '';
+      } else {
+        const extracted = extractSpreadsheetId(trimmed);
+        if (!extracted) {
+          return res.status(400).json({ error: 'Invalid Google Spreadsheet ID or URL.' });
+        }
+        nextSheetId = extracted;
+      }
+    }
+
+    const slotsInput = Array.isArray(body.publish_slots_ist)
+      ? body.publish_slots_ist
+      : state.settings.publish_slots_ist;
+    const validSlots =
+      slotsInput.length === 11 &&
+      slotsInput.every((s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s))
+        ? slotsInput
+        : state.settings.publish_slots_ist;
+
+    const nextSettings = {
+      ...state.settings,
+      spreadsheet_id: nextSheetId,
+      spreadsheet_title:
+        typeof body.spreadsheet_title === 'string'
+          ? body.spreadsheet_title.trim().slice(0, 140)
+          : state.settings.spreadsheet_title,
+      sheet_tab:
+        typeof body.sheet_tab === 'string' && body.sheet_tab.trim()
+          ? body.sheet_tab.trim().slice(0, 80)
+          : state.settings.sheet_tab,
+      channel_niche:
+        typeof body.channel_niche === 'string'
+          ? body.channel_niche.trim().slice(0, 120)
+          : state.settings.channel_niche,
+      channel_language:
+        typeof body.channel_language === 'string' && body.channel_language.trim()
+          ? body.channel_language.trim().slice(0, 60)
+          : state.settings.channel_language,
+      daily_shorts_target:
+        typeof body.daily_shorts_target === 'number' &&
+        body.daily_shorts_target >= 0 &&
+        body.daily_shorts_target <= 20
+          ? Math.round(body.daily_shorts_target)
+          : state.settings.daily_shorts_target,
+      daily_full_target:
+        typeof body.daily_full_target === 'number' &&
+        body.daily_full_target >= 0 &&
+        body.daily_full_target <= 5
+          ? Math.round(body.daily_full_target)
+          : state.settings.daily_full_target,
+      github_owner: nextGithubOwner,
+      github_repo: nextGithubRepo,
+      github_branch:
+        typeof body.github_branch === 'string' && isValidGitHubSlug(body.github_branch.trim())
+          ? body.github_branch.trim()
+          : state.settings.github_branch,
+      youtube_client_1_id:
+        typeof body.youtube_client_1_id === 'string'
+          ? body.youtube_client_1_id.trim()
+          : state.settings.youtube_client_1_id,
+      youtube_client_2_id:
+        typeof body.youtube_client_2_id === 'string'
+          ? body.youtube_client_2_id.trim()
+          : state.settings.youtube_client_2_id,
+      publish_slots_ist: validSlots,
+    };
+
+    const nextState = saveAutomationState({
+      ...state,
+      settings: nextSettings,
+    });
+
+    if (body.silent !== true) {
+      appendActivityLog('settings', 'info', 'Saved studio configuration.');
+    }
+
+    return res.json({
+      settings: nextState.settings,
+      state: loadAutomationState(),
+    });
+  });
+
+  app.post('/api/logs', (req, res) => {
+    const allowedSources = ['sheets', 'youtube', 'github', 'settings'] as const;
+    const allowedLevels = ['info', 'success', 'warn', 'error'] as const;
+    const source = allowedSources.includes(req.body?.source) ? req.body.source : 'sheets';
+    const level = allowedLevels.includes(req.body?.level) ? req.body.level : 'info';
+    const message = String(req.body?.message ?? '').trim().slice(0, 300);
+
+    if (!message) {
+      return res.status(400).json({ error: 'Log message is required.' });
+    }
+
+    const updated = appendActivityLog(source, level, message);
+    return res.status(201).json({ logs: updated.logs });
+  });
+
+  app.delete('/api/logs', (_req, res) => {
+    const state = loadAutomationState();
+    const next = saveAutomationState({ ...state, logs: [] });
+    return res.json({ logs: next.logs });
+  });
+
+  // =========================================================================
+  // 2. REAL GITHUB ACTIONS UPLOADER DISPATCH (/api/trigger)
+  // =========================================================================
+  app.post('/api/trigger', async (req, res) => {
+    const state = loadAutomationState();
+    const spreadsheetId =
+      (typeof req.body?.spreadsheetId === 'string' && extractSpreadsheetId(req.body.spreadsheetId)) ||
+      state.settings.spreadsheet_id;
+    const sheetTab =
+      (typeof req.body?.sheetTab === 'string' && req.body.sheetTab.trim()) ||
+      state.settings.sheet_tab ||
+      'VideoQueue';
+
+    if (!spreadsheetId) {
+      return res.status(400).json({
+        error: 'Connect or create a Google Sheet first before dispatching the YouTube Uploader.',
+      });
+    }
+
+    const dispatchRes = await dispatchSheetUploaderWorkflow(
+      state.settings.github_owner,
+      state.settings.github_repo,
+      {
+        triggered_by: 'dashboard',
+        date_ist: formatIstDateString(),
+        spreadsheet_id: spreadsheetId,
+        sheet_tab: sheetTab,
+      }
+    );
+
+    if (!dispatchRes.ok) {
+      appendActivityLog('github', 'error', dispatchRes.detail);
+      return res
+        .status(dispatchRes.status >= 400 ? dispatchRes.status : 500)
+        .json({ error: dispatchRes.detail });
+    }
+
+    const updated = saveAutomationState({
+      ...loadAutomationState(),
+      last_dispatch_at: new Date().toISOString(),
+      last_dispatch_status: dispatchRes.detail,
+    });
+    appendActivityLog('github', 'success', dispatchRes.detail);
+
+    return res.json({
+      ok: true,
+      message: dispatchRes.detail,
+      last_dispatch_at: updated.last_dispatch_at,
+    });
+  });
+
+  // =========================================================================
+  // 3. GITHUB & YOUTUBE DATA API V3 LIVE ENDPOINTS
+  // =========================================================================
+  app.post('/api/health/github', async (_req, res) => {
+    const state = loadAutomationState();
+    const token = process.env.GITHUB_PAT;
+    const { github_owner, github_repo } = state.settings;
+
+    if (!token) {
+      return res.status(400).json({
+        ok: false,
+        message: 'GITHUB_PAT is not set in server environment variables.',
+      });
+    }
+    if (
+      !github_owner ||
+      !github_repo ||
+      !isValidGitHubSlug(github_owner) ||
+      !isValidGitHubSlug(github_repo)
+    ) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Configure a valid GitHub Owner and Repository name first.',
+      });
+    }
+
+    try {
+      const r = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'KathaFlow-Studio',
+          },
+        }
+      );
+      if (!r.ok) {
+        return res.status(r.status).json({
+          ok: false,
+          message: `GitHub returned HTTP ${r.status}. Verify repo access and PAT workflow scope.`,
+        });
+      }
+      const data = (await r.json()) as { full_name?: string; default_branch?: string };
+      appendActivityLog('github', 'success', `Verified GitHub repo ${data.full_name}.`);
+      return res.json({
+        ok: true,
+        message: `Connected to ${data.full_name} (branch: ${data.default_branch})`,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'GitHub health check failed.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/test', async (_req, res) => {
+    try {
+      const [project1, project2] = await Promise.all([
+        fetchConnectedChannel(1),
+        fetchConnectedChannel(2),
+      ]);
+      const anyConnected = project1.connected || project2.connected;
+      if (anyConnected) {
+        appendActivityLog(
+          'youtube',
+          'success',
+          `Verified YouTube Data API v3 connection (${project1.channelTitle || project2.channelTitle}).`
+        );
+      }
+      return res.json({
+        ok: anyConnected,
+        project1,
+        project2,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'YouTube Data API v3 check failed.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/check-videos', async (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.videoIds)
+        ? req.body.videoIds.map((v: unknown) => String(v ?? ''))
+        : [];
+      const result = await checkYoutubeVideoStatuses(ids);
+      appendActivityLog(
+        'youtube',
+        'success',
+        `Checked ${result.checkedCount} uploaded video(s) via YouTube Data API v3 (Project ${result.usedProject}).`
+      );
+      return res.json({
+        ok: true,
+        ...result,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'YouTube video status check failed.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // 4. DUAL YOUTUBE OAUTH2 REFRESH TOKEN GENERATOR HELPER (/api/oauth)
+  // =========================================================================
+  app.get('/api/oauth', (req, res) => {
+    const project = req.query.project === '2' ? 2 : 1;
+    const state = loadAutomationState();
+    const clientId =
+      (typeof req.query.clientId === 'string' && req.query.clientId.trim()) ||
+      (project === 1
+        ? process.env.YOUTUBE_CLIENT_1_ID || state.settings.youtube_client_1_id
+        : process.env.YOUTUBE_CLIENT_2_ID || state.settings.youtube_client_2_id);
+
+    if (!clientId) {
+      return res.status(400).json({
+        error: `Enter YouTube Project ${project} OAuth Client ID (or set YOUTUBE_CLIENT_${project}_ID in server secrets).`,
+      });
+    }
+
+    const baseUrl =
+      process.env.APP_URL ||
+      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : `${req.protocol}://${req.get('host')}`);
+    const redirectUri =
+      typeof req.query.redirectUri === 'string' && /^https?:\/\//i.test(req.query.redirectUri)
+        ? req.query.redirectUri
+        : `${baseUrl.replace(/\/$/, '')}/api/oauth/callback`;
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube',
+      state: `youtube_project_${project}`,
+    });
+
+    return res.json({
+      project,
+      redirectUri,
+      authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    });
+  });
+
+  app.post('/api/oauth', async (req, res) => {
+    const project = req.body?.project === 2 ? 2 : 1;
+    const code = String(req.body?.code ?? '').trim();
+    const redirectUri = String(req.body?.redirectUri ?? '').trim();
+
+    if (!code) {
+      return res.status(400).json({ error: 'Authorization code is required.' });
+    }
+
+    const state = loadAutomationState();
+    const clientId =
+      project === 1
+        ? process.env.YOUTUBE_CLIENT_1_ID || state.settings.youtube_client_1_id
+        : process.env.YOUTUBE_CLIENT_2_ID || state.settings.youtube_client_2_id;
+    const clientSecret =
+      project === 1
+        ? process.env.YOUTUBE_CLIENT_1_SECRET
+        : process.env.YOUTUBE_CLIENT_2_SECRET;
+
+    if (!clientId || !clientSecret) {
+      return res.status(400).json({
+        error: `YOUTUBE_CLIENT_${project}_ID and YOUTUBE_CLIENT_${project}_SECRET must be set in server secrets before exchanging codes.`,
+      });
+    }
+
+    try {
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+
+      const payload = (await tokenRes.json()) as {
+        refresh_token?: string;
+        scope?: string;
+        error?: string;
+        error_description?: string;
+      };
+
+      if (!tokenRes.ok || payload.error) {
+        return res.status(400).json({
+          error: payload.error_description || payload.error || 'OAuth token exchange failed.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        project,
+        envKey: `YOUTUBE_CLIENT_${project}_REFRESH_TOKEN`,
+        refresh_token: payload.refresh_token || null,
+        scope: payload.scope || '',
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'OAuth exchange failed.',
+      });
+    }
+  });
+
+  app.get('/api/oauth/callback', (req, res) => {
+    const rawCode = typeof req.query.code === 'string' ? req.query.code : '';
+    const rawState = typeof req.query.state === 'string' ? req.query.state : '';
+    const escapeHtml = (str: string) =>
+      str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>YouTube OAuth Authorization Code</title></head>
+<body style="background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;padding:40px;max-width:640px;margin:0 auto;">
+  <h1 style="font-size:20px;margin-bottom:12px;">YouTube OAuth Code Received (${escapeHtml(rawState) || 'project'})</h1>
+  <p style="color:#a1a1aa;font-size:14px;margin-bottom:16px;">Copy the code below and paste it into Step 2 of the YouTube OAuth Helper in Settings &amp; API Vault.</p>
+  <pre style="background:#121216;border:1px solid #27272a;padding:16px;border-radius:8px;overflow:auto;font-size:13px;color:#fde047;">${escapeHtml(rawCode) || 'No code parameter found in callback URL.'}</pre>
+</body>
+</html>`);
+  });
+
+  return app;
+}

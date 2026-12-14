@@ -240,23 +240,32 @@ def update_sheet_row_result(
     ).execute()
 
 
-def build_publish_iso(date_ist: str, time_ist: str) -> tuple[str, bool]:
+def build_publish_iso(
+    date_ist: str, time_ist: str, past_shift_index: int = 0
+) -> tuple[str, bool]:
     """
     Returns (ISO-8601 +05:30 publishAt string, was_adjusted_to_future).
-    YouTube rejects publishAt timestamps in the past, so past timestamps safely shift to now + 15 mins IST.
+    YouTube rejects publishAt timestamps in the past, so missed slots from earlier today
+    safely stagger into the future (+15m, +30m, +45m...) instead of colliding or failing.
     """
     now_ist = datetime.now(IST_TZ)
-    clean_date = date_ist.strip() if re.match(r"^\d{4}-\d{2}-\d{2}$", date_ist.strip()) else now_ist.strftime("%Y-%m-%d")
+    clean_date = (
+        date_ist.strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", date_ist.strip())
+        else now_ist.strftime("%Y-%m-%d")
+    )
     clean_time = time_ist.strip() if re.match(r"^\d{2}:\d{2}$", time_ist.strip()) else "09:00"
 
     try:
         dt = datetime.strptime(f"{clean_date} {clean_time}", "%Y-%m-%d %H:%M").replace(tzinfo=IST_TZ)
     except ValueError:
-        dt = now_ist + timedelta(minutes=15)
+        dt = now_ist + timedelta(minutes=15 * (past_shift_index + 1))
         return dt.replace(second=0, microsecond=0).isoformat(), True
 
     if dt <= now_ist + timedelta(minutes=5):
-        adjusted = (now_ist + timedelta(minutes=15)).replace(second=0, microsecond=0)
+        adjusted = (now_ist + timedelta(minutes=15 * (past_shift_index + 1))).replace(
+            second=0, microsecond=0
+        )
         return adjusted.isoformat(), True
 
     return dt.isoformat(), False
@@ -384,6 +393,12 @@ def main() -> None:
     )
     parser.add_argument("--sheet-tab", default=os.getenv("GOOGLE_SHEET_TAB", "VideoQueue").strip())
     parser.add_argument(
+        "--row-index",
+        type=int,
+        default=int(os.getenv("TARGET_ROW_INDEX", "0").strip() or "0"),
+        help="Optional 1-based Google Sheet row number to upload/retry individually.",
+    )
+    parser.add_argument(
         "--check-only",
         action="store_true",
         default=os.getenv("CHECK_ONLY", "false").lower() == "true",
@@ -503,7 +518,9 @@ def main() -> None:
                 return str(row[c_idx]).strip() if c_idx < len(row) else ""
 
             status = cell("status")
-            if status.lower() == "ready":
+            is_targeted_row = args.row_index > 1 and idx == args.row_index
+            is_ready_row = status.lower() == "ready"
+            if (args.row_index > 1 and is_targeted_row) or (args.row_index <= 1 and is_ready_row):
                 ready_rows.append(
                     {
                         "row_number": idx,
@@ -522,7 +539,12 @@ def main() -> None:
 
     if sheets is not None:
         missing_url_count = sum(1 for r in ready_rows if not r["video_url"] or not r["title"])
-        queue_detail = f"Found **{len(ready_rows)}** `Ready` row(s) in `{active_tab}`"
+        if args.row_index > 1:
+            queue_detail = (
+                f"Single-row mode targeting **Row #{args.row_index}** ({len(ready_rows)} matched)"
+            )
+        else:
+            queue_detail = f"Found **{len(ready_rows)}** `Ready` row(s) in `{active_tab}`"
         if missing_url_count > 0:
             queue_detail += f" ({missing_url_count} missing Title or Video URL)"
         checks.append(("5. Sheet Queue Readiness", True, queue_detail))
@@ -561,8 +583,9 @@ def main() -> None:
         write_github_summary(checks, extra_lines)
         return
 
-    # 6. Process & Upload all Ready rows
+    # 6. Process & Upload all matched rows
     uploads_per_date: dict[str, int] = {}
+    past_shift_count = 0
     uploaded_count = 0
     failed_count = 0
     extra_lines.append("### Upload Results")
@@ -590,7 +613,11 @@ def main() -> None:
         if project_num == 2 and 2 not in yt_clients:
             project_num = 1
 
-        publish_iso, was_shifted = build_publish_iso(r["date_ist"], r["sched_time"])
+        publish_iso, was_shifted = build_publish_iso(
+            r["date_ist"], r["sched_time"], past_shift_index=past_shift_count
+        )
+        if was_shifted:
+            past_shift_count += 1
         tags = [t.strip() for t in r["tags"].split(",") if t.strip()]
 
         print(

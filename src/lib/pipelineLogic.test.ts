@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   SHEET_HEADERS,
   assignYoutubeProjectForSheetRows,
+  auditSheetRowReadiness,
   buildGeminiTaskPrompt,
   buildIstPublishIso,
   computeSheetQuotaSummary,
@@ -10,6 +11,7 @@ import {
   extractSpreadsheetId,
   mapYoutubeApiStatusToSheetStatus,
   parseSheetValuesToRows,
+  resolveVideoPreviewTarget,
   rowToSheetValues,
   toDirectPreviewImageUrl,
   validateSheetRowInput,
@@ -204,5 +206,56 @@ describe('Google Sheets Schema & Parsing', () => {
     assert.equal(DEFAULT_SPREADSHEET_ID, '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE');
     assert.equal(state.settings.github_owner, DEFAULT_GITHUB_OWNER);
     assert.equal(state.settings.github_repo, DEFAULT_GITHUB_REPO);
+  });
+
+  it('resolves video preview targets and audits missing vs ready video links', () => {
+    const drivePreview = resolveVideoPreviewTarget(
+      'https://drive.google.com/file/d/1XyZ987654321AbCdEf/view?usp=sharing'
+    );
+    assert.equal(drivePreview.kind, 'drive-embed');
+    assert.equal(
+      drivePreview.src,
+      'https://drive.google.com/file/d/1XyZ987654321AbCdEf/preview'
+    );
+
+    const mp4Preview = resolveVideoPreviewTarget('https://cdn.example.com/short1.mp4');
+    assert.equal(mp4Preview.kind, 'direct-video');
+    assert.equal(mp4Preview.src, 'https://cdn.example.com/short1.mp4');
+
+    const badAudit = auditSheetRowReadiness({
+      rowIndex: 2,
+      rowId: 'VID-01',
+      dateIst: '2026-12-14',
+      format: 'Short',
+      title: 'Flat 704 Part 1 #Shorts',
+      description: 'Desc',
+      tags: 'hindi',
+      videoUrl: '',
+      thumbnailUrl: '',
+      scheduledTimeIst: '09:00',
+      status: 'Ready',
+      youtubeVideoId: '',
+      notes: '',
+    });
+    assert.equal(badAudit.isUploadReady, false);
+    assert.equal(badAudit.hasValidVideoUrl, false);
+
+    const okAudit = auditSheetRowReadiness({
+      rowIndex: 3,
+      rowId: 'VID-02',
+      dateIst: '2026-12-14',
+      format: 'Short',
+      title: 'Flat 704 Part 2 #Shorts',
+      description: 'Desc',
+      tags: 'hindi',
+      videoUrl: 'https://drive.google.com/file/d/1XyZ987654321AbCdEf/view',
+      thumbnailUrl: 'https://cdn.example.com/thumb.png',
+      scheduledTimeIst: '10:00',
+      status: 'Ready',
+      youtubeVideoId: '',
+      notes: '',
+    });
+    assert.equal(okAudit.isUploadReady, true);
+    assert.equal(okAudit.hasThumbnailUrl, true);
   });
 });

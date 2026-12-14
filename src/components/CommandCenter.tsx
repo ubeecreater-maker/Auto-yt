@@ -1,4 +1,6 @@
 import {
+  Activity,
+  AlertTriangle,
   ArrowRight,
   CalendarClock,
   CheckCircle2,
@@ -19,7 +21,19 @@ import type {
   SettingsConfig,
   SheetVideoRow,
 } from '../types/automation';
+import { auditSheetRowReadiness } from '../lib/sheetSchema';
 import GoogleSignInButton from './GoogleSignInButton';
+
+export interface GitHubRunSummary {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  createdAt: string;
+  htmlUrl: string;
+  runNumber: number;
+}
 
 interface CommandCenterProps {
   isGoogleAuthed: boolean;
@@ -34,9 +48,14 @@ interface CommandCenterProps {
   lastDispatchAt: string | null;
   isSyncingSheet: boolean;
   isDispatching: boolean;
+  githubRuns: GitHubRunSummary[];
+  githubActionsUrl: string;
+  githubRunsError: string | null;
+  isLoadingRuns: boolean;
   onGoogleSignIn: () => void;
   onRefreshSheet: () => void;
-  onDispatchUploader: () => void;
+  onRefreshGithubRuns: () => void;
+  onDispatchUploader: (mode: 'check-only' | 'upload') => void;
   onClearLogs: () => void;
   onNavigateTab: (tab: 'overview' | 'sheet' | 'gemini-task' | 'settings') => void;
 }
@@ -54,13 +73,21 @@ export default function CommandCenter({
   lastDispatchAt,
   isSyncingSheet,
   isDispatching,
+  githubRuns,
+  githubActionsUrl,
+  githubRunsError,
+  isLoadingRuns,
   onGoogleSignIn,
   onRefreshSheet,
+  onRefreshGithubRuns,
   onDispatchUploader,
   onClearLogs,
   onNavigateTab,
 }: CommandCenterProps) {
-  const readyCount = rows.filter((r) => r.status === 'Ready').length;
+  const readyRows = rows.filter((r) => r.status === 'Ready');
+  const readyCount = readyRows.length;
+  const readyWithVideoCount = readyRows.filter((r) => auditSheetRowReadiness(r).hasValidVideoUrl).length;
+  const readyMissingVideoCount = readyCount - readyWithVideoCount;
   const scheduledOrLiveCount = rows.filter(
     (r) => r.status === 'Scheduled' || r.status === 'Published'
   ).length;
@@ -69,7 +96,7 @@ export default function CommandCenter({
   const p1Pct = Math.min(100, Math.round((quota.project1Used / quota.project1Limit) * 100));
   const p2Pct = Math.min(100, Math.round((quota.project2Used / quota.project2Limit) * 100));
 
-  const readyRowsPreview = rows.filter((r) => r.status === 'Ready').slice(0, 5);
+  const readyRowsPreview = readyRows.slice(0, 5);
 
   return (
     <div className="space-y-6">
@@ -179,39 +206,38 @@ export default function CommandCenter({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {!isGoogleAuthed ? (
-              <GoogleSignInButton
-                onClick={onGoogleSignIn}
-                disabled={isSigningIn}
-                label={isSigningIn ? 'Signing in...' : 'Sign in with Google'}
-              />
-            ) : (
-              <>
-                {sheetInfo && (
-                  <button
-                    type="button"
-                    disabled={isSyncingSheet}
-                    onClick={onRefreshSheet}
-                    className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 disabled:opacity-50 transition-colors"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>Refresh Sheet</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={isDispatching || !settings.spreadsheet_id}
-                  onClick={onDispatchUploader}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap"
-                >
-                  <Rocket className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{isDispatching ? 'Dispatching Worker...' : 'Run Uploader Now'}</span>
-                </button>
-              </>
+            {isGoogleAuthed && sheetInfo && (
+              <button
+                type="button"
+                disabled={isSyncingSheet}
+                onClick={onRefreshSheet}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh Sheet</span>
+              </button>
             )}
+            <button
+              type="button"
+              disabled={isDispatching || !settings.spreadsheet_id}
+              onClick={() => onDispatchUploader('check-only')}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 text-xs font-medium disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Activity className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Run Self-Check</span>
+            </button>
+            <button
+              type="button"
+              disabled={isDispatching || !settings.spreadsheet_id}
+              onClick={() => onDispatchUploader('upload')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Rocket className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isDispatching ? 'Dispatching Worker...' : 'Run Uploader Now'}</span>
+            </button>
           </div>
         </div>
 
@@ -291,6 +317,104 @@ export default function CommandCenter({
               <span>Open Settings & Vault</span>
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
+          </div>
+        </div>
+        {/* Live End-to-End Video Readiness & GitHub Actions Monitor */}
+        <div className="pt-4 border-t border-zinc-800/80 grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="p-4 rounded-lg bg-[#09090b] border border-zinc-800/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-200">
+                Video File Readiness (Sheet Column G)
+              </span>
+              {sheetInfo && readyCount > 0 && readyMissingVideoCount > 0 ? (
+                <span className="inline-flex items-center gap-1 text-xs text-amber-400 font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                  {readyMissingVideoCount} missing video link
+                </span>
+              ) : sheetInfo && readyWithVideoCount > 0 ? (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  {readyWithVideoCount}/{readyCount} playable
+                </span>
+              ) : (
+                <span className="text-xs text-zinc-500">Sign in to audit rows</span>
+              )}
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {sheetInfo
+                ? readyMissingVideoCount > 0
+                  ? `${readyMissingVideoCount} of ${readyCount} Ready rows do not have a real MP4 / Google Drive video URL yet. Open Sheet Queue and click Preview on any row to verify playback.`
+                  : readyCount > 0
+                    ? `All ${readyCount} Ready row(s) include video URLs. Open Sheet Queue → Preview to watch any video before upload.`
+                    : 'No Ready rows yet. Connect your sheet or run your nightly Gemini Task.'
+                : 'Sign in with Google to inspect every row’s video link, preview videos in-app, and confirm upload readiness.'}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#09090b] border border-zinc-800/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-200">
+                Live GitHub Actions Uploader Runs
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isLoadingRuns}
+                  onClick={onRefreshGithubRuns}
+                  className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${isLoadingRuns ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh</span>
+                </button>
+                {githubActionsUrl && (
+                  <a
+                    href={githubActionsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-violet-400 hover:text-violet-300"
+                  >
+                    <span>Actions</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {githubRuns.length > 0 ? (
+              <div className="space-y-1.5">
+                {githubRuns.slice(0, 3).map((run) => {
+                  const tone =
+                    run.conclusion === 'success'
+                      ? 'text-emerald-400'
+                      : run.conclusion === 'failure'
+                        ? 'text-rose-400'
+                        : 'text-amber-300';
+                  return (
+                    <a
+                      key={run.id}
+                      href={run.htmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded bg-[#121216] border border-zinc-800/80 hover:border-zinc-700"
+                    >
+                      <span className="font-mono text-zinc-300 truncate">
+                        #{run.runNumber} · {run.event}
+                      </span>
+                      <span className={`font-medium shrink-0 ${tone}`}>
+                        {run.conclusion || run.status}
+                      </span>
+                    </a>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">
+                {githubRunsError || 'No GitHub Actions runs loaded yet. Open Actions to view live Self-Check reports.'}
+              </p>
+            )}
           </div>
         </div>
       </section>

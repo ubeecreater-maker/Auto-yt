@@ -7,9 +7,12 @@ import {
   Film,
   Image as ImageIcon,
   Link2,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
+  Upload,
   X,
   Youtube,
 } from 'lucide-react';
@@ -28,6 +31,7 @@ import {
   validateSheetRowInput,
 } from '../lib/sheetSchema';
 import GoogleSignInButton from './GoogleSignInButton';
+import VideoPreviewModal from './VideoPreviewModal';
 
 interface SheetQueueViewProps {
   isGoogleAuthed: boolean;
@@ -38,6 +42,7 @@ interface SheetQueueViewProps {
   isLoadingSheet: boolean;
   isCreatingSheet: boolean;
   isSyncingYoutube: boolean;
+  isDispatching: boolean;
   onGoogleSignIn: () => void;
   onConnectSpreadsheet: (spreadsheetId: string) => Promise<void>;
   onCreateSpreadsheet: (title: string) => Promise<void>;
@@ -46,6 +51,8 @@ interface SheetQueueViewProps {
   onRequestAddRow: (row: SheetVideoRowInput) => void;
   onRequestEditRow: (rowIndex: number, row: SheetVideoRowInput) => void;
   onRequestDeleteRow: (row: SheetVideoRow) => void;
+  onUploadRow: (row: SheetVideoRow) => void;
+  onRequestRetryAllFailed: () => void;
   onRequestSyncYoutubeToSheet: () => Promise<void>;
 }
 
@@ -84,6 +91,7 @@ export default function SheetQueueView({
   isLoadingSheet,
   isCreatingSheet,
   isSyncingYoutube,
+  isDispatching,
   onGoogleSignIn,
   onConnectSpreadsheet,
   onCreateSpreadsheet,
@@ -92,6 +100,8 @@ export default function SheetQueueView({
   onRequestAddRow,
   onRequestEditRow,
   onRequestDeleteRow,
+  onUploadRow,
+  onRequestRetryAllFailed,
   onRequestSyncYoutubeToSheet,
 }: SheetQueueViewProps) {
   const [sheetInput, setSheetInput] = useState(savedSpreadsheetId || '');
@@ -108,11 +118,12 @@ export default function SheetQueueView({
   const [statusFilter, setStatusFilter] = useState<'ALL' | SheetRowStatus>('ALL');
   const [formatFilter, setFormatFilter] = useState<'ALL' | SheetVideoFormat>('ALL');
 
-  // Row editor modal
+  // Row editor modal & video preview modal
   const [editorMode, setEditorMode] = useState<'closed' | 'add' | 'edit'>('closed');
   const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
   const [formDraft, setFormDraft] = useState<SheetVideoRowInput>(() => makeBlankRow(1));
   const [formError, setFormError] = useState<string | null>(null);
+  const [previewRow, setPreviewRow] = useState<SheetVideoRow | null>(null);
 
   const projectMap = useMemo(() => assignYoutubeProjectForSheetRows(rows), [rows]);
 
@@ -276,6 +287,19 @@ export default function SheetQueueView({
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSheet ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>Refresh</span>
               </button>
+              {rows.some((r) => r.status === 'Failed') && (
+                <button
+                  type="button"
+                  disabled={isDispatching}
+                  onClick={onRequestRetryAllFailed}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-amber-200 text-xs font-semibold disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    Retry {rows.filter((r) => r.status === 'Failed').length} Failed
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={openAddModal}
@@ -530,6 +554,53 @@ export default function SheetQueueView({
                         </td>
                         <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {(row.status === 'Ready' ||
+                              row.status === 'Failed' ||
+                              row.status === 'Paused') && (
+                              <button
+                                type="button"
+                                disabled={isDispatching || !row.videoUrl.trim()}
+                                onClick={() => onUploadRow(row)}
+                                aria-label={
+                                  row.status === 'Failed'
+                                    ? `Retry upload for row ${row.rowId}`
+                                    : `Upload row ${row.rowId} now`
+                                }
+                                title={
+                                  !row.videoUrl.trim()
+                                    ? 'Add a Video URL / Drive Link before uploading'
+                                    : row.status === 'Failed'
+                                      ? 'Reset to Ready and retry YouTube upload now'
+                                      : 'Upload and schedule this video now'
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-semibold disabled:opacity-40 ${
+                                  row.status === 'Failed'
+                                    ? 'bg-amber-600/20 hover:bg-amber-600/35 border-amber-500/40 text-amber-200'
+                                    : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/40 text-emerald-200'
+                                }`}
+                              >
+                                {row.status === 'Failed' ? (
+                                  <>
+                                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Retry</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Upload</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewRow(row)}
+                              aria-label={`Preview video for row ${row.rowId}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-violet-600/15 hover:bg-violet-600/30 border border-violet-500/35 text-violet-200 text-xs font-medium"
+                            >
+                              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Preview</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditModal(row)}
@@ -741,6 +812,14 @@ export default function SheetQueueView({
           </form>
         </div>
       )}
+      {/* In-App Video, Thumbnail & Upload Readiness Preview Modal */}
+      <VideoPreviewModal
+        row={previewRow}
+        projectNum={previewRow ? projectMap.get(previewRow.rowIndex) ?? 1 : 1}
+        isDispatching={isDispatching}
+        onUploadRow={onUploadRow}
+        onClose={() => setPreviewRow(null)}
+      />
     </div>
   );
 }

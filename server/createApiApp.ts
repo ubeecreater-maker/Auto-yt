@@ -181,6 +181,13 @@ export function createApiApp(): express.Express {
       state.settings.sheet_tab ||
       'VideoQueue';
 
+    const mode = req.body?.mode === 'check-only' ? 'check-only' : 'upload';
+    const rawRowIndex = Number(req.body?.targetRowIndex);
+    const targetRowIndex =
+      Number.isInteger(rawRowIndex) && rawRowIndex >= 2 && rawRowIndex <= 5000
+        ? rawRowIndex
+        : undefined;
+
     if (!spreadsheetId) {
       return res.status(400).json({
         error: 'Connect or create a Google Sheet first before dispatching the YouTube Uploader.',
@@ -192,9 +199,11 @@ export function createApiApp(): express.Express {
       state.settings.github_repo,
       {
         triggered_by: 'dashboard',
+        mode,
         date_ist: formatIstDateString(),
         spreadsheet_id: spreadsheetId,
         sheet_tab: sheetTab,
+        ...(targetRowIndex ? { target_row_index: String(targetRowIndex) } : {}),
       }
     );
 
@@ -205,18 +214,113 @@ export function createApiApp(): express.Express {
         .json({ error: dispatchRes.detail });
     }
 
+    const actionLabel =
+      mode === 'check-only'
+        ? 'Self-Check'
+        : targetRowIndex
+          ? `Single-Row Upload (Row #${targetRowIndex})`
+          : 'Live Upload';
+
     const updated = saveAutomationState({
       ...loadAutomationState(),
       last_dispatch_at: new Date().toISOString(),
-      last_dispatch_status: dispatchRes.detail,
+      last_dispatch_status: `${actionLabel} — ${dispatchRes.detail}`,
     });
-    appendActivityLog('github', 'success', dispatchRes.detail);
+    appendActivityLog(
+      'github',
+      'success',
+      `Dispatched ${actionLabel} to ${state.settings.github_owner}/${state.settings.github_repo}.`
+    );
 
     return res.json({
       ok: true,
-      message: dispatchRes.detail,
+      mode,
+      targetRowIndex: targetRowIndex ?? null,
+      message:
+        mode === 'check-only'
+          ? `Dispatched Full System Self-Check on ${state.settings.github_owner}/${state.settings.github_repo}.`
+          : targetRowIndex
+            ? `Dispatched YouTube upload for Row #${targetRowIndex}.`
+            : dispatchRes.detail,
       last_dispatch_at: updated.last_dispatch_at,
     });
+  });
+
+  app.get('/api/github/runs', async (_req, res) => {
+    const state = loadAutomationState();
+    const { github_owner, github_repo } = state.settings;
+    if (
+      !github_owner ||
+      !github_repo ||
+      !isValidGitHubSlug(github_owner) ||
+      !isValidGitHubSlug(github_repo)
+    ) {
+      return res.json({ ok: false, runs: [], error: 'GitHub owner/repo not configured.' });
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'KathaFlow-Studio',
+    };
+    if (process.env.GITHUB_PAT?.trim()) {
+      headers.Authorization = `Bearer ${process.env.GITHUB_PAT.trim()}`;
+    }
+
+    try {
+      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}/actions/runs?per_page=4`;
+      let r = await fetch(apiUrl, { headers });
+      if (r.status === 401 && headers.Authorization) {
+        const publicHeaders = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'KathaFlow-Studio',
+        };
+        r = await fetch(apiUrl, { headers: publicHeaders });
+      }
+      if (!r.ok) {
+        return res.json({
+          ok: false,
+          runs: [],
+          repoUrl: `https://github.com/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}/actions`,
+          error:
+            r.status === 404 || r.status === 401
+              ? 'Open GitHub Actions directly to view live Self-Check reports (or set a valid GITHUB_PAT in Vercel env vars).'
+              : `GitHub API returned HTTP ${r.status}.`,
+        });
+      }
+      const data = (await r.json()) as {
+        workflow_runs?: Array<{
+          id: number;
+          name?: string;
+          status?: string;
+          conclusion?: string | null;
+          event?: string;
+          created_at?: string;
+          html_url?: string;
+          run_number?: number;
+        }>;
+      };
+      const runs = (data.workflow_runs ?? []).map((run) => ({
+        id: run.id,
+        name: run.name || 'YouTube Auto-Uploader',
+        status: run.status || 'unknown',
+        conclusion: run.conclusion ?? null,
+        event: run.event || 'manual',
+        createdAt: run.created_at || '',
+        htmlUrl: run.html_url || '',
+        runNumber: run.run_number ?? 0,
+      }));
+      return res.json({
+        ok: true,
+        runs,
+        repoUrl: `https://github.com/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}/actions`,
+      });
+    } catch (err) {
+      return res.json({
+        ok: false,
+        runs: [],
+        error: err instanceof Error ? err.message : 'Could not fetch GitHub Actions runs.',
+      });
+    }
   });
 
   // =========================================================================

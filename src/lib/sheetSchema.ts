@@ -140,6 +140,73 @@ export function isValidSafeHttpUrl(url: string): boolean {
   }
 }
 
+export interface VideoPreviewTarget {
+  kind: 'drive-embed' | 'direct-video' | 'unsupported';
+  src: string | null;
+}
+
+/**
+ * Resolves a sheet video URL into an in-app preview source:
+ * - Google Drive links -> official /file/d/<id>/preview iframe URL
+ * - Direct HTTPS video URLs (.mp4, .webm, .mov, or direct media URL) -> native <video> source
+ */
+export function resolveVideoPreviewTarget(url: string): VideoPreviewTarget {
+  const trimmed = url.trim();
+  if (!trimmed) return { kind: 'unsupported', src: null };
+
+  const driveId = extractGoogleDriveFileId(trimmed);
+  if (driveId) {
+    return {
+      kind: 'drive-embed',
+      src: `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview`,
+    };
+  }
+
+  if (isValidSafeHttpUrl(trimmed)) {
+    return {
+      kind: 'direct-video',
+      src: trimmed,
+    };
+  }
+
+  return { kind: 'unsupported', src: null };
+}
+
+export interface RowReadinessAudit {
+  isUploadReady: boolean;
+  hasValidTitle: boolean;
+  hasValidVideoUrl: boolean;
+  hasThumbnailUrl: boolean;
+  hasValidSchedule: boolean;
+  issues: string[];
+}
+
+/**
+ * Pure audit of whether a real Google Sheet row has all fields needed for autonomous YouTube upload.
+ */
+export function auditSheetRowReadiness(row: SheetVideoRow): RowReadinessAudit {
+  const issues: string[] = [];
+  const hasValidTitle = row.title.trim().length >= 3 && row.title.trim().length <= 100;
+  const hasValidVideoUrl = isValidSafeHttpUrl(row.videoUrl);
+  const hasThumbnailUrl = isValidSafeHttpUrl(row.thumbnailUrl);
+  const hasValidSchedule =
+    /^\d{4}-\d{2}-\d{2}$/.test(row.dateIst.trim()) &&
+    /^\d{2}:\d{2}$/.test(row.scheduledTimeIst.trim());
+
+  if (!hasValidTitle) issues.push('Missing or invalid title (must be 3–100 chars)');
+  if (!hasValidVideoUrl) issues.push('Missing real MP4 or Google Drive video link');
+  if (!hasValidSchedule) issues.push('Invalid IST date (YYYY-MM-DD) or time (HH:MM)');
+
+  return {
+    isUploadReady: hasValidTitle && hasValidVideoUrl && hasValidSchedule,
+    hasValidTitle,
+    hasValidVideoUrl,
+    hasThumbnailUrl,
+    hasValidSchedule,
+    issues,
+  };
+}
+
 export function normalizeFormat(raw: string | undefined): SheetVideoFormat {
   const val = (raw ?? '').trim().toLowerCase();
   if (val.includes('full') || val.includes('16:9') || val.includes('long')) {

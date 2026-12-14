@@ -48,7 +48,7 @@ import {
   DEFAULT_SPREADSHEET_ID,
 } from './lib/initialState';
 import { computeSheetQuotaSummary } from './lib/sheetSchema';
-import CommandCenter from './components/CommandCenter';
+import CommandCenter, { type GitHubRunSummary } from './components/CommandCenter';
 import SheetQueueView from './components/SheetQueueView';
 import GeminiTaskGuideView from './components/GeminiTaskGuideView';
 import SettingsVaultView from './components/SettingsVaultView';
@@ -133,6 +133,12 @@ export default function App() {
   const [isCreatingSheet, setIsCreatingSheet] = useState(false);
   const [isSyncingYoutube, setIsSyncingYoutube] = useState(false);
   const [isDispatching, setIsDispatching] = useState(false);
+  const [githubRuns, setGithubRuns] = useState<GitHubRunSummary[]>([]);
+  const [githubActionsUrl, setGithubActionsUrl] = useState(
+    `https://github.com/${DEFAULT_GITHUB_OWNER}/${DEFAULT_GITHUB_REPO}/actions`
+  );
+  const [githubRunsError, setGithubRunsError] = useState<string | null>(null);
+  const [isLoadingRuns, setIsLoadingRuns] = useState(false);
 
   // Mandatory explicit confirmation modal for all mutating/deleting Google Sheets calls
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -227,9 +233,35 @@ export default function App() {
     []
   );
 
+  const fetchGithubRuns = useCallback(async () => {
+    setIsLoadingRuns(true);
+    try {
+      const res = await fetch('/api/github/runs');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        runs?: GitHubRunSummary[];
+        repoUrl?: string;
+        error?: string;
+      };
+      if (data.repoUrl) setGithubActionsUrl(data.repoUrl);
+      if (data.ok && Array.isArray(data.runs)) {
+        setGithubRuns(data.runs);
+        setGithubRunsError(null);
+      } else {
+        setGithubRunsError(data.error || null);
+      }
+    } catch {
+      // Non-blocking on offline or serverless fallback
+    } finally {
+      setIsLoadingRuns(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchServerStatus();
-  }, [fetchServerStatus]);
+    void fetchGithubRuns();
+  }, [fetchServerStatus, fetchGithubRuns]);
 
 
   const handleSaveSettings = useCallback(
@@ -643,13 +675,18 @@ export default function App() {
     }
   }
 
-  async function handleDispatchUploader() {
+  async function handleDispatchUploader(
+    mode: 'check-only' | 'upload' = 'upload',
+    targetRowIndex?: number
+  ) {
     setIsDispatching(true);
     try {
       const res = await fetch('/api/trigger', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          mode,
+          ...(targetRowIndex ? { targetRowIndex } : {}),
           spreadsheetId: sheetInfo?.spreadsheetId || serverData.state.settings.spreadsheet_id,
           sheetTab: sheetInfo?.selectedTab || serverData.state.settings.sheet_tab,
         }),
@@ -661,11 +698,80 @@ export default function App() {
       }
       showToast(json.message || 'Dispatched GitHub Actions YouTube Uploader.');
       await fetchServerStatus();
+      window.setTimeout(() => void fetchGithubRuns(), 3500);
     } catch {
       showToast('Could not reach /api/trigger. Check your server environment settings.');
     } finally {
       setIsDispatching(false);
     }
+  }
+
+  function handleUploadSingleRow(row: SheetVideoRow) {
+    if (!sheetInfo) return;
+    if (row.status === 'Ready') {
+      void handleDispatchUploader('upload', row.rowIndex);
+      return;
+    }
+
+    // For Failed or Paused rows, confirm before resetting Status -> Ready in Google Sheet and retrying upload
+    setConfirmDialog({
+      title: `Retry Upload for Row #${row.rowIndex}?`,
+      description: `This will set Status to "Ready" in "${sheetInfo.spreadsheetTitle}" (${sheetInfo.selectedTab}) and trigger an immediate YouTube upload for this video.`,
+      details: [
+        `Row ID: ${row.rowId}`,
+        `Title: ${row.title || '(Untitled)'}`,
+        `Previous Status: ${row.status} → Ready (past IST slots auto-shift +15m)`,
+      ],
+      confirmLabel: 'Confirm & Retry Upload',
+      tone: 'violet',
+      onConfirm: async () => {
+        const token = getGoogleAccessToken();
+        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        await batchUpdateSheetStatuses(token, sheetInfo.spreadsheetId, sheetInfo.selectedTab, [
+          { rowIndex: row.rowIndex, status: 'Ready' },
+        ]);
+        await recordLog(
+          'sheets',
+          'info',
+          `Reset Row #${row.rowIndex} ("${row.title}") to Ready for immediate retry.`
+        );
+        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        await handleDispatchUploader('upload', row.rowIndex);
+      },
+    });
+  }
+
+  function requestRetryAllFailed() {
+    if (!sheetInfo) return;
+    const failedRows = rows.filter((r) => r.status === 'Failed');
+    if (failedRows.length === 0) return;
+
+    setConfirmDialog({
+      title: `Retry ${failedRows.length} Failed Video(s)?`,
+      description: `This will reset ${failedRows.length} Failed row(s) back to "Ready" in "${sheetInfo.spreadsheetTitle}" (${sheetInfo.selectedTab}) and dispatch the YouTube Uploader immediately.`,
+      details: failedRows
+        .slice(0, 6)
+        .map((r) => `Row #${r.rowIndex} (${r.rowId}): ${r.title || '(Untitled)'}`),
+      confirmLabel: `Reset & Retry ${failedRows.length} Row(s)`,
+      tone: 'violet',
+      onConfirm: async () => {
+        const token = getGoogleAccessToken();
+        if (!token) throw new GoogleSheetsAuthError('Please sign in with Google again.');
+        await batchUpdateSheetStatuses(
+          token,
+          sheetInfo.spreadsheetId,
+          sheetInfo.selectedTab,
+          failedRows.map((r) => ({ rowIndex: r.rowIndex, status: 'Ready' }))
+        );
+        await recordLog(
+          'sheets',
+          'info',
+          `Reset ${failedRows.length} failed row(s) back to Ready and triggered uploader.`
+        );
+        await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
+        await handleDispatchUploader('upload');
+      },
+    });
   }
 
   async function handleClearLogs() {
@@ -826,7 +932,7 @@ export default function App() {
               <button
                 type="button"
                 disabled={isDispatching || !serverData.state.settings.spreadsheet_id}
-                onClick={() => void handleDispatchUploader()}
+                onClick={() => void handleDispatchUploader('upload')}
                 className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap ${
                   activeTab === 'overview'
                     ? 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100'
@@ -915,9 +1021,14 @@ export default function App() {
                   lastDispatchAt={serverData.state.last_dispatch_at}
                   isSyncingSheet={isLoadingSheet}
                   isDispatching={isDispatching}
+                  githubRuns={githubRuns}
+                  githubActionsUrl={githubActionsUrl}
+                  githubRunsError={githubRunsError}
+                  isLoadingRuns={isLoadingRuns}
                   onGoogleSignIn={() => void handleGoogleSignIn()}
                   onRefreshSheet={() => void handleRefreshSheet()}
-                  onDispatchUploader={() => void handleDispatchUploader()}
+                  onRefreshGithubRuns={() => void fetchGithubRuns()}
+                  onDispatchUploader={(mode) => void handleDispatchUploader(mode)}
                   onClearLogs={() => void handleClearLogs()}
                   onNavigateTab={(tab) => setActiveTab(tab)}
                 />
@@ -933,6 +1044,7 @@ export default function App() {
                   isLoadingSheet={isLoadingSheet}
                   isCreatingSheet={isCreatingSheet}
                   isSyncingYoutube={isSyncingYoutube}
+                  isDispatching={isDispatching}
                   onGoogleSignIn={() => void handleGoogleSignIn()}
                   onConnectSpreadsheet={(id) => connectAndLoadSpreadsheet(id)}
                   onCreateSpreadsheet={handleCreateSpreadsheet}
@@ -941,6 +1053,8 @@ export default function App() {
                   onRequestAddRow={requestAddRow}
                   onRequestEditRow={requestEditRow}
                   onRequestDeleteRow={requestDeleteRow}
+                  onUploadRow={handleUploadSingleRow}
+                  onRequestRetryAllFailed={requestRetryAllFailed}
                   onRequestSyncYoutubeToSheet={requestSyncYoutubeToSheet}
                 />
               )}

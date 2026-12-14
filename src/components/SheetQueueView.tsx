@@ -202,7 +202,7 @@ export default function SheetQueueView({
     }
   }
 
-  if (!isGoogleAuthed) {
+  if (!isGoogleAuthed && !sheetInfo) {
     return (
       <section className="bg-[#121216] border border-zinc-800/80 rounded-xl p-8 text-center max-w-xl mx-auto space-y-4">
         <div className="w-12 h-12 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center mx-auto">
@@ -244,6 +244,23 @@ export default function SheetQueueView({
 
   return (
     <div className="space-y-6">
+      {!isGoogleAuthed && sheetInfo && (
+        <div className="bg-[#121216] border border-amber-500/30 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="text-xs text-zinc-300 leading-relaxed">
+            <span className="font-semibold text-amber-300">Read &amp; Upload mode active:</span>{' '}
+            Your {rows.length} rows are loaded so you can preview videos and click <strong>Upload</strong> immediately. Reconnect Google Sheets (1 tap) only when you want to edit, add, or delete rows in the Sheet.
+          </div>
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={onGoogleSignIn}
+            className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-100 shrink-0 disabled:opacity-50"
+          >
+            {isSigningIn ? 'Connecting...' : 'Reconnect Sheets (1 tap)'}
+          </button>
+        </div>
+      )}
+
       {/* Sheet Connector / Creator Card */}
       <section className="bg-[#121216] border border-zinc-800/80 rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">

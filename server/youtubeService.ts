@@ -1,8 +1,8 @@
 import {
   isValidYoutubeVideoId,
   mapYoutubeApiStatusToSheetStatus,
-} from '../src/lib/sheetSchema';
-import type { SheetRowStatus } from '../src/types/automation';
+} from '../src/lib/sheetSchema.js';
+import type { SheetRowStatus } from '../src/types/automation.js';
 
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';

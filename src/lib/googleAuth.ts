@@ -17,11 +17,19 @@ export const SCOPES = [
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  provider.addScope(scope);
+function buildGoogleProvider(forceAccountPicker = false): GoogleAuthProvider {
+  const nextProvider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    nextProvider.addScope(scope);
+  }
+  const existingEmail = auth.currentUser?.email;
+  if (!forceAccountPicker && existingEmail) {
+    nextProvider.setCustomParameters({ login_hint: existingEmail });
+  } else {
+    nextProvider.setCustomParameters({ prompt: 'select_account' });
+  }
+  return nextProvider;
 }
-provider.setCustomParameters({ prompt: 'select_account' });
 
 // Strictly in-memory OAuth access token cache (never written to localStorage/sessionStorage)
 let isSigningIn = false;
@@ -103,7 +111,7 @@ export async function completeGoogleRedirectSignIn(): Promise<{
 export async function googleSignInWithRedirect(): Promise<void> {
   try {
     isSigningIn = true;
-    await signInWithRedirect(auth, provider);
+    await signInWithRedirect(auth, buildGoogleProvider());
   } catch (err: unknown) {
     isSigningIn = false;
     throw new Error(formatAuthError(err));
@@ -123,9 +131,10 @@ const POPUP_FALLBACK_CODES = new Set([
  * Returns `null` when a redirect navigation has been initiated.
  */
 export async function googleSignIn(): Promise<{ user: User; accessToken: string } | null> {
+  const activeProvider = buildGoogleProvider();
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, activeProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
@@ -144,7 +153,7 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
 
     if (shouldFallbackToRedirect) {
       try {
-        await signInWithRedirect(auth, provider);
+        await signInWithRedirect(auth, activeProvider);
         return null;
       } catch (redirectErr: unknown) {
         throw new Error(

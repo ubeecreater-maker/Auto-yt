@@ -1,5 +1,5 @@
-import type { AutomationState, EnvStatusSummary } from '../types/automation';
-import { DEFAULT_PUBLISH_SLOTS_IST } from './sheetSchema';
+import type { AutomationState, EnvStatusSummary } from '../types/automation.js';
+import { DEFAULT_PUBLISH_SLOTS_IST } from './sheetSchema.js';
 
 function getServerEnv(key: string): string {
   if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {

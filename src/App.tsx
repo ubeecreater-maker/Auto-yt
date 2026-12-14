@@ -54,6 +54,7 @@ import GeminiTaskGuideView from './components/GeminiTaskGuideView';
 import SettingsVaultView from './components/SettingsVaultView';
 import GoogleSignInButton from './components/GoogleSignInButton';
 import ConfirmActionModal, { type ConfirmDialogState } from './components/ConfirmActionModal';
+import { formatApiFailureMessage, parseJsonSafe } from './lib/safeFetch';
 
 type TabKey = 'overview' | 'sheet' | 'gemini-task' | 'settings';
 
@@ -63,6 +64,40 @@ interface StatusResponse {
 }
 
 const LOCAL_STATE_KEY = 'kathaflow_automation_state_v2';
+const LOCAL_SHEET_CACHE_KEY = 'kathaflow_sheet_snapshot_v1';
+
+interface CachedSheetSnapshot {
+  sheetInfo: ConnectedSheetInfo;
+  rows: SheetVideoRow[];
+}
+
+function loadCachedSheetSnapshot(): CachedSheetSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SHEET_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSheetSnapshot>;
+    if (parsed?.sheetInfo?.spreadsheetId && Array.isArray(parsed.rows)) {
+      return { sheetInfo: parsed.sheetInfo, rows: parsed.rows };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveCachedSheetSnapshot(sheetInfo: ConnectedSheetInfo | null, rows: SheetVideoRow[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!sheetInfo) {
+      window.localStorage.removeItem(LOCAL_SHEET_CACHE_KEY);
+      return;
+    }
+    window.localStorage.setItem(LOCAL_SHEET_CACHE_KEY, JSON.stringify({ sheetInfo, rows }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadLocalFallbackState(): AutomationState {
   const empty = createEmptyAutomationState();
@@ -126,9 +161,12 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Live Google Sheets state (ZERO fake data — empty until real sheet syncs)
-  const [sheetInfo, setSheetInfo] = useState<ConnectedSheetInfo | null>(null);
-  const [rows, setRows] = useState<SheetVideoRow[]>([]);
+  // Live Google Sheets state (ZERO fake data — loads from real synced sheet or server Service Account)
+  const [initialSheetCache] = useState<CachedSheetSnapshot | null>(() => loadCachedSheetSnapshot());
+  const [sheetInfo, setSheetInfo] = useState<ConnectedSheetInfo | null>(
+    () => initialSheetCache?.sheetInfo ?? null
+  );
+  const [rows, setRows] = useState<SheetVideoRow[]>(() => initialSheetCache?.rows ?? []);
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [isCreatingSheet, setIsCreatingSheet] = useState(false);
   const [isSyncingYoutube, setIsSyncingYoutube] = useState(false);
@@ -258,10 +296,42 @@ export default function App() {
     }
   }, []);
 
+  const fetchSheetViaServiceAccount = useCallback(
+    async (spreadsheetId?: string, tab?: string, notifyOnSuccess = false) => {
+      try {
+        const params = new URLSearchParams();
+        if (spreadsheetId) params.set('spreadsheetId', spreadsheetId);
+        if (tab) params.set('tab', tab);
+        const res = await fetch(`/api/sheets/read${params.toString() ? `?${params.toString()}` : ''}`);
+        const parsed = await parseJsonSafe<{
+          ok?: boolean;
+          configured?: boolean;
+          sheetInfo?: ConnectedSheetInfo;
+          rows?: SheetVideoRow[];
+          error?: string;
+        }>(res);
+        if (parsed.ok && parsed.data?.ok && parsed.data.sheetInfo && Array.isArray(parsed.data.rows)) {
+          setSheetInfo(parsed.data.sheetInfo);
+          setRows(parsed.data.rows);
+          saveCachedSheetSnapshot(parsed.data.sheetInfo, parsed.data.rows);
+          if (notifyOnSuccess) {
+            showToast(`Refreshed ${parsed.data.rows.length} live row(s) from Google Sheets.`);
+          }
+          return true;
+        }
+      } catch {
+        // Non-blocking fallback when server service account is not configured
+      }
+      return false;
+    },
+    [showToast]
+  );
+
   useEffect(() => {
     void fetchServerStatus();
     void fetchGithubRuns();
-  }, [fetchServerStatus, fetchGithubRuns]);
+    void fetchSheetViaServiceAccount();
+  }, [fetchServerStatus, fetchGithubRuns, fetchSheetViaServiceAccount]);
 
 
   const handleSaveSettings = useCallback(
@@ -333,6 +403,7 @@ export default function App() {
         };
         setSheetInfo(connected);
         setRows(loadedRows);
+        saveCachedSheetSnapshot(connected, loadedRows);
 
         await handleSaveSettings(
           {
@@ -447,6 +518,7 @@ export default function App() {
     setIsGoogleAuthed(false);
     setSheetInfo(null);
     setRows([]);
+    saveCachedSheetSnapshot(null, []);
     showToast('Signed out of Google Sheets.');
   }
 
@@ -463,6 +535,7 @@ export default function App() {
       const created = await createAutomationSpreadsheet(token, title);
       setSheetInfo(created);
       setRows([]);
+      saveCachedSheetSnapshot(created, []);
       await handleSaveSettings(
         {
           spreadsheet_id: created.spreadsheetId,
@@ -487,13 +560,34 @@ export default function App() {
 
   async function handleSelectTab(tabName: string) {
     if (!sheetInfo) return;
-    await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, tabName);
+    if (getGoogleAccessToken()) {
+      await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, tabName);
+      return;
+    }
+    const ok = await fetchSheetViaServiceAccount(sheetInfo.spreadsheetId, tabName, true);
+    if (!ok) {
+      showToast('Sign in with Google to switch Sheet tabs.');
+    }
   }
 
   async function handleRefreshSheet() {
-    if (!sheetInfo) return;
-    await connectAndLoadSpreadsheet(sheetInfo.spreadsheetId, sheetInfo.selectedTab);
-    showToast('Refreshed rows from Google Sheets.');
+    const targetId = sheetInfo?.spreadsheetId || serverData.state.settings.spreadsheet_id;
+    const targetTab = sheetInfo?.selectedTab || serverData.state.settings.sheet_tab;
+    if (!targetId) return;
+    if (getGoogleAccessToken()) {
+      await connectAndLoadSpreadsheet(targetId, targetTab);
+      showToast('Refreshed rows from Google Sheets.');
+      return;
+    }
+    setIsLoadingSheet(true);
+    try {
+      const ok = await fetchSheetViaServiceAccount(targetId, targetTab, true);
+      if (!ok) {
+        showToast('Reconnect Google Sheets (1 tap) to pull the latest live rows.');
+      }
+    } finally {
+      setIsLoadingSheet(false);
+    }
   }
 
   // Confirmation-gated Google Sheet mutations
@@ -691,12 +785,22 @@ export default function App() {
           sheetTab: sheetInfo?.selectedTab || serverData.state.settings.sheet_tab,
         }),
       });
-      const json = (await res.json()) as { message?: string; error?: string };
-      if (!res.ok) {
-        showToast(json.error || 'Could not trigger GitHub Actions uploader.');
+      const parsed = await parseJsonSafe<{ message?: string; error?: string }>(res);
+      if (!parsed.data) {
+        showToast(
+          formatApiFailureMessage(
+            parsed.status,
+            parsed.rawText,
+            'Could not trigger GitHub Actions uploader.'
+          )
+        );
         return;
       }
-      showToast(json.message || 'Dispatched GitHub Actions YouTube Uploader.');
+      if (!parsed.ok) {
+        showToast(parsed.data.error || 'Could not trigger GitHub Actions uploader.');
+        return;
+      }
+      showToast(parsed.data.message || 'Dispatched GitHub Actions YouTube Uploader.');
       await fetchServerStatus();
       window.setTimeout(() => void fetchGithubRuns(), 3500);
     } catch {
@@ -827,11 +931,21 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-zinc-800/80 text-xs space-y-2">
-          {isGoogleAuthed && googleUser ? (
+          {googleUser ? (
             <div className="space-y-2">
               <div className="text-zinc-300 font-medium truncate">
                 {googleUser.email || googleUser.displayName}
               </div>
+              {!isGoogleAuthed && (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="text-violet-400 hover:text-violet-300 font-medium block text-left disabled:opacity-50"
+                >
+                  {isSigningIn ? 'Reconnecting...' : 'Reconnect Sheets (1 tap)'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleGoogleSignOut()}
@@ -926,7 +1040,13 @@ export default function App() {
               <GoogleSignInButton
                 onClick={() => void handleGoogleSignIn()}
                 disabled={isSigningIn}
-                label={isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+                label={
+                  isSigningIn
+                    ? 'Connecting...'
+                    : googleUser
+                      ? 'Reconnect Sheets'
+                      : 'Sign in with Google'
+                }
               />
             ) : (
               <button

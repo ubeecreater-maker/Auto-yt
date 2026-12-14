@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { createApiApp } from './server/createApiApp';
+import { createApiApp } from './server/createApiApp.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = createApiApp();

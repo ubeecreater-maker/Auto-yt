@@ -4,7 +4,7 @@ import type {
   SheetVideoFormat,
   SheetVideoRow,
   SheetVideoRowInput,
-} from '../types/automation';
+} from '../types/automation.js';
 
 export const YOUTUBE_UPLOAD_QUOTA_COST = 1600;
 export const YOUTUBE_THUMBNAIL_QUOTA_COST = 50;

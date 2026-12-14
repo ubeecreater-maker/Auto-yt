@@ -6,16 +6,17 @@ import {
   getEnvStatus,
   loadAutomationState,
   saveAutomationState,
-} from './stateStore';
+} from './stateStore.js';
 import {
   checkYoutubeVideoStatuses,
   fetchConnectedChannel,
-} from './youtubeService';
+} from './youtubeService.js';
+import { readSpreadsheetWithServiceAccount } from './serviceAccountSheets.js';
 import {
   extractSpreadsheetId,
   formatIstDateString,
   isValidGitHubSlug,
-} from '../src/lib/sheetSchema';
+} from '../src/lib/sheetSchema.js';
 
 /**
  * Shared Express API app used by both:
@@ -41,6 +42,47 @@ export function createApiApp(): express.Express {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to load automation settings.',
+      });
+    }
+  });
+
+  app.get('/api/sheets/read', async (req, res) => {
+    const state = loadAutomationState();
+    const envStatus = getEnvStatus();
+    if (!envStatus.google_service_account_configured) {
+      return res.json({
+        ok: false,
+        configured: false,
+        error: 'GOOGLE_SERVICE_ACCOUNT_JSON is not configured in server environment variables.',
+      });
+    }
+
+    const requestedId =
+      typeof req.query.spreadsheetId === 'string' && req.query.spreadsheetId.trim()
+        ? req.query.spreadsheetId.trim()
+        : state.settings.spreadsheet_id;
+    const requestedTab =
+      typeof req.query.tab === 'string' && req.query.tab.trim()
+        ? req.query.tab.trim()
+        : state.settings.sheet_tab;
+
+    if (!requestedId) {
+      return res.status(400).json({ ok: false, configured: true, error: 'No Google Sheet ID configured.' });
+    }
+
+    try {
+      const result = await readSpreadsheetWithServiceAccount(requestedId, requestedTab);
+      return res.json({
+        ok: true,
+        configured: true,
+        sheetInfo: result.sheetInfo,
+        rows: result.rows,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        configured: true,
+        error: err instanceof Error ? err.message : 'Failed to read Google Sheet via Service Account.',
       });
     }
   });
@@ -559,6 +601,13 @@ export function createApiApp(): express.Express {
   <pre style="background:#121216;border:1px solid #27272a;padding:16px;border-radius:8px;overflow:auto;font-size:13px;color:#fde047;">${escapeHtml(rawCode) || 'No code parameter found in callback URL.'}</pre>
 </body>
 </html>`);
+  });
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, error: message });
+    }
   });
 
   return app;

@@ -1,14 +1,14 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { ActivityLogEntry, AutomationState, EnvStatusSummary } from '../src/types/automation';
+import type { ActivityLogEntry, AutomationState, EnvStatusSummary } from '../src/types/automation.js';
 import {
   createEmptyAutomationState,
   DEFAULT_GITHUB_OWNER,
   DEFAULT_GITHUB_REPO,
   DEFAULT_SPREADSHEET_ID,
-} from '../src/lib/initialState';
-import { isValidGitHubSlug } from '../src/lib/sheetSchema';
+} from '../src/lib/initialState.js';
+import { isValidGitHubSlug } from '../src/lib/sheetSchema.js';
 
 const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL);
 const IS_SERVERLESS = Boolean(

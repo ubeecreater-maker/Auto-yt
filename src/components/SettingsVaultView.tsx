@@ -12,6 +12,7 @@ import {
   Youtube,
 } from 'lucide-react';
 import type { EnvStatusSummary, SettingsConfig } from '../types/automation';
+import { formatApiFailureMessage, parseJsonSafe } from '../lib/safeFetch';
 
 interface SettingsVaultViewProps {
   settings: SettingsConfig;
@@ -73,8 +74,20 @@ export default function SettingsVaultView({
     setGithubTest({ loading: true });
     try {
       const res = await fetch('/api/health/github', { method: 'POST' });
-      const data = (await res.json()) as { ok: boolean; message: string };
-      setGithubTest({ loading: false, ok: res.ok && data.ok, msg: data.message });
+      const parsed = await parseJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!parsed.data) {
+        setGithubTest({
+          loading: false,
+          ok: false,
+          msg: formatApiFailureMessage(parsed.status, parsed.rawText, 'GitHub health check failed.'),
+        });
+        return;
+      }
+      setGithubTest({
+        loading: false,
+        ok: parsed.ok && Boolean(parsed.data.ok),
+        msg: parsed.data.message || parsed.data.error || 'GitHub health check completed.',
+      });
     } catch (err) {
       setGithubTest({
         loading: false,
@@ -88,12 +101,21 @@ export default function SettingsVaultView({
     setYoutubeTest({ loading: true });
     try {
       const res = await fetch('/api/youtube/test', { method: 'POST' });
-      const data = (await res.json()) as {
-        ok: boolean;
+      const parsed = await parseJsonSafe<{
+        ok?: boolean;
         project1?: { connected: boolean; channelTitle?: string; error?: string };
         project2?: { connected: boolean; channelTitle?: string; error?: string };
         error?: string;
-      };
+      }>(res);
+      if (!parsed.data) {
+        setYoutubeTest({
+          loading: false,
+          ok: false,
+          msg: formatApiFailureMessage(parsed.status, parsed.rawText, 'YouTube Data API v3 check failed.'),
+        });
+        return;
+      }
+      const data = parsed.data;
       if (data.error) {
         setYoutubeTest({ loading: false, ok: false, msg: data.error });
         return;
@@ -125,12 +147,19 @@ export default function SettingsVaultView({
       });
       if (clientId) params.set('clientId', clientId);
       const res = await fetch(`/api/oauth?${params.toString()}`);
-      const data = (await res.json()) as { authUrl?: string; error?: string };
-      if (!res.ok || !data.authUrl) {
-        setOauthResult({ loading: false, error: data.error || 'Could not generate OAuth URL.' });
+      const parsed = await parseJsonSafe<{ authUrl?: string; error?: string }>(res);
+      if (!parsed.data) {
+        setOauthResult({
+          loading: false,
+          error: formatApiFailureMessage(parsed.status, parsed.rawText, 'Could not generate OAuth URL.'),
+        });
         return;
       }
-      setGeneratedAuthUrl(data.authUrl);
+      if (!parsed.ok || !parsed.data.authUrl) {
+        setOauthResult({ loading: false, error: parsed.data.error || 'Could not generate OAuth URL.' });
+        return;
+      }
+      setGeneratedAuthUrl(parsed.data.authUrl);
       setOauthResult({ loading: false });
     } catch (err) {
       setOauthResult({
@@ -157,20 +186,27 @@ export default function SettingsVaultView({
           redirectUri: oauthRedirectUri,
         }),
       });
-      const data = (await res.json()) as {
+      const parsed = await parseJsonSafe<{
         ok?: boolean;
         refresh_token?: string | null;
         envKey?: string;
         error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setOauthResult({ loading: false, error: data.error || 'Token exchange failed.' });
+      }>(res);
+      if (!parsed.data) {
+        setOauthResult({
+          loading: false,
+          error: formatApiFailureMessage(parsed.status, parsed.rawText, 'Token exchange failed.'),
+        });
+        return;
+      }
+      if (!parsed.ok || !parsed.data.ok) {
+        setOauthResult({ loading: false, error: parsed.data.error || 'Token exchange failed.' });
         return;
       }
       setOauthResult({
         loading: false,
-        refreshToken: data.refresh_token,
-        envKey: data.envKey,
+        refreshToken: parsed.data.refresh_token,
+        envKey: parsed.data.envKey,
       });
     } catch (err) {
       setOauthResult({

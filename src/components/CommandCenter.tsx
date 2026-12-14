@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -6,6 +7,7 @@ import {
   CheckCircle2,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   GitBranch,
   RefreshCw,
   Rocket,
@@ -22,7 +24,7 @@ import type {
   SheetVideoRow,
 } from '../types/automation';
 import { auditSheetRowReadiness } from '../lib/sheetSchema';
-import GoogleSignInButton from './GoogleSignInButton';
+import { formatApiFailureMessage, parseJsonSafe } from '../lib/safeFetch';
 
 export interface GitHubRunSummary {
   id: number;
@@ -97,6 +99,67 @@ export default function CommandCenter({
   const p2Pct = Math.min(100, Math.round((quota.project2Used / quota.project2Limit) * 100));
 
   const readyRowsPreview = readyRows.slice(0, 5);
+
+  const [selectedRunLog, setSelectedRunLog] = useState<{
+    runId: number;
+    runNumber: number;
+    loading: boolean;
+    failedStep?: string | null;
+    lines: string[];
+    error?: string;
+  } | null>(null);
+
+  async function handleInspectRunLog(run: GitHubRunSummary) {
+    if (selectedRunLog?.runId === run.id && !selectedRunLog.loading) {
+      setSelectedRunLog(null);
+      return;
+    }
+    setSelectedRunLog({ runId: run.id, runNumber: run.runNumber, loading: true, lines: [] });
+    try {
+      const res = await fetch(`/api/github/runs/${run.id}/logs`);
+      const parsed = await parseJsonSafe<{
+        ok?: boolean;
+        failedStep?: string | null;
+        lines?: string[];
+        error?: string;
+      }>(res);
+      if (!parsed.data) {
+        setSelectedRunLog({
+          runId: run.id,
+          runNumber: run.runNumber,
+          loading: false,
+          lines: [],
+          error: formatApiFailureMessage(parsed.status, parsed.rawText, 'Could not fetch run log.'),
+        });
+        return;
+      }
+      if (!parsed.ok || !parsed.data.ok) {
+        setSelectedRunLog({
+          runId: run.id,
+          runNumber: run.runNumber,
+          loading: false,
+          lines: [],
+          error: parsed.data.error || 'Could not load job logs.',
+        });
+        return;
+      }
+      setSelectedRunLog({
+        runId: run.id,
+        runNumber: run.runNumber,
+        loading: false,
+        failedStep: parsed.data.failedStep,
+        lines: parsed.data.lines ?? [],
+      });
+    } catch (err) {
+      setSelectedRunLog({
+        runId: run.id,
+        runNumber: run.runNumber,
+        loading: false,
+        lines: [],
+        error: err instanceof Error ? err.message : 'Failed to load run logs.',
+      });
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -384,31 +447,73 @@ export default function CommandCenter({
             </div>
 
             {githubRuns.length > 0 ? (
-              <div className="space-y-1.5">
-                {githubRuns.slice(0, 3).map((run) => {
-                  const tone =
-                    run.conclusion === 'success'
-                      ? 'text-emerald-400'
-                      : run.conclusion === 'failure'
-                        ? 'text-rose-400'
-                        : 'text-amber-300';
-                  return (
-                    <a
-                      key={run.id}
-                      href={run.htmlUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded bg-[#121216] border border-zinc-800/80 hover:border-zinc-700"
-                    >
-                      <span className="font-mono text-zinc-300 truncate">
-                        #{run.runNumber} · {run.event}
+              <div className="space-y-2">
+                <div className="space-y-1.5">
+                  {githubRuns.slice(0, 3).map((run) => {
+                    const tone =
+                      run.conclusion === 'success'
+                        ? 'text-emerald-400'
+                        : run.conclusion === 'failure'
+                          ? 'text-rose-400'
+                          : 'text-amber-300';
+                    const isOpen = selectedRunLog?.runId === run.id;
+                    return (
+                      <div
+                        key={run.id}
+                        className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded bg-[#121216] border border-zinc-800/80"
+                      >
+                        <a
+                          href={run.htmlUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono text-zinc-300 hover:text-white truncate min-w-0 flex-1"
+                        >
+                          #{run.runNumber} · {run.event}
+                        </a>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className={`font-medium ${tone}`}>
+                            {run.conclusion || run.status}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleInspectRunLog(run)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-200"
+                          >
+                            <FileText className="w-3 h-3" aria-hidden="true" />
+                            <span>{isOpen ? 'Hide' : 'Log'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {selectedRunLog && (
+                  <div className="rounded-lg bg-[#050507] border border-zinc-800 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-zinc-200">
+                        Run #{selectedRunLog.runNumber} Worker Report
+                        {selectedRunLog.failedStep ? ` · Failed: ${selectedRunLog.failedStep}` : ''}
                       </span>
-                      <span className={`font-medium shrink-0 ${tone}`}>
-                        {run.conclusion || run.status}
-                      </span>
-                    </a>
-                  );
-                })}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRunLog(null)}
+                        className="text-zinc-400 hover:text-zinc-200"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {selectedRunLog.loading ? (
+                      <p className="text-[11px] text-zinc-400 font-mono">Loading live GitHub Actions log...</p>
+                    ) : selectedRunLog.error ? (
+                      <p className="text-[11px] text-rose-300 font-mono break-words">{selectedRunLog.error}</p>
+                    ) : (
+                      <pre className="text-[11px] leading-relaxed font-mono text-zinc-300 max-h-56 overflow-auto whitespace-pre-wrap break-words">
+                        {selectedRunLog.lines.join('\n')}
+                      </pre>
+                    )}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-xs text-zinc-500">

@@ -1,0 +1,167 @@
+{
+  "version": 2,
+  "settings": {
+    "spreadsheet_id": "1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE",
+    "spreadsheet_title": "KathaFlow_AutoTube_Master",
+    "sheet_tab": "VideoQueue",
+    "channel_niche": "",
+    "channel_language": "Hindi / Hinglish",
+    "daily_shorts_target": 10,
+    "daily_full_target": 1,
+    "github_owner": "ubeecreater-maker",
+    "github_repo": "Auto-yt",
+    "github_branch": "main",
+    "youtube_client_1_id": "",
+    "youtube_client_2_id": "",
+    "publish_slots_ist": [
+      "09:00",
+      "10:00",
+      "11:00",
+      "12:00",
+      "13:00",
+      "14:00",
+      "15:00",
+      "16:00",
+      "17:00",
+      "18:00",
+      "20:00"
+    ]
+  },
+  "logs": [
+    {
+      "id": "log-1797219345411-asl8",
+      "timestamp": "2026-12-14T03:35:45.411Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797220675261-ro7z",
+      "timestamp": "2026-12-14T03:57:55.261Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797224251452-zvpt",
+      "timestamp": "2026-12-14T04:57:31.452Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797224264571-nbh8",
+      "timestamp": "2026-12-14T04:57:44.571Z",
+      "source": "github",
+      "level": "error",
+      "message": "Configure your GitHub Owner and Repository name in Settings & API Vault first."
+    },
+    {
+      "id": "log-1797225923883-pwy9",
+      "timestamp": "2026-12-14T05:25:23.883Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797225929480-in3m",
+      "timestamp": "2026-12-14T05:25:29.480Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797225932620-l3y6",
+      "timestamp": "2026-12-14T05:25:32.620Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797225936091-f8oz",
+      "timestamp": "2026-12-14T05:25:36.091Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797225937926-ae1a",
+      "timestamp": "2026-12-14T05:25:37.926Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797225945035-9ahk",
+      "timestamp": "2026-12-14T05:25:45.035Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797227806458-8y1z",
+      "timestamp": "2026-12-14T05:56:46.458Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797227810388-381p",
+      "timestamp": "2026-12-14T05:56:50.388Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797227814217-gsy1",
+      "timestamp": "2026-12-14T05:56:54.217Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797229761232-imc9",
+      "timestamp": "2026-12-14T06:29:21.232Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797229791874-cwta",
+      "timestamp": "2026-12-14T06:29:51.874Z",
+      "source": "sheets",
+      "level": "success",
+      "message": "Synced \"KathaFlow_AutoTube_Master\" (VideoQueue): 11 row(s)."
+    },
+    {
+      "id": "log-1797229794296-hmbh",
+      "timestamp": "2026-12-14T06:29:54.296Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797229803574-9q5j",
+      "timestamp": "2026-12-14T06:30:03.574Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797229818523-jopf",
+      "timestamp": "2026-12-14T06:30:18.523Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    },
+    {
+      "id": "log-1797229845969-4vu1",
+      "timestamp": "2026-12-14T06:30:45.969Z",
+      "source": "github",
+      "level": "error",
+      "message": "GitHub API returned 401: {\r\n  \"message\": \"Bad credentials\",\r\n  \"documentation_url\": \"https://docs.github.com/rest\",\r\n  \"status\": \"401\"\r\n}"
+    }
+  ],
+  "last_dispatch_at": null,
+  "last_dispatch_status": null
+}

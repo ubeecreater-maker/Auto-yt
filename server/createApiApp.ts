@@ -365,6 +365,111 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.get('/api/github/runs/:runId/logs', async (req, res) => {
+    const state = loadAutomationState();
+    const { github_owner, github_repo } = state.settings;
+    const runId = String(req.params.runId || '').trim();
+    if (!/^\d+$/.test(runId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid GitHub Actions run ID.' });
+    }
+    const token = process.env.GITHUB_PAT?.trim();
+    if (!token) {
+      return res.status(400).json({
+        ok: false,
+        error: 'GITHUB_PAT is required on server to read GitHub Actions job logs in-app.',
+      });
+    }
+    if (!isValidGitHubSlug(github_owner) || !isValidGitHubSlug(github_repo)) {
+      return res.status(400).json({ ok: false, error: 'GitHub owner/repo not configured.' });
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'KathaFlow-Studio',
+    };
+
+    try {
+      const jobsUrl = `https://api.github.com/repos/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}/actions/runs/${runId}/jobs`;
+      const jobsRes = await fetch(jobsUrl, { headers });
+      if (!jobsRes.ok) {
+        return res.status(jobsRes.status).json({
+          ok: false,
+          error: `Could not list jobs for run #${runId} (HTTP ${jobsRes.status}).`,
+        });
+      }
+      const jobsData = (await jobsRes.json()) as {
+        jobs?: Array<{
+          id: number;
+          name?: string;
+          status?: string;
+          conclusion?: string | null;
+          steps?: Array<{ name?: string; conclusion?: string | null }>;
+        }>;
+      };
+      const job = jobsData.jobs?.[0];
+      if (!job) {
+        return res.json({ ok: true, lines: ['No jobs found for this run yet.'], failedStep: null });
+      }
+      const failedStep =
+        job.steps?.find((s) => s.conclusion === 'failure')?.name || null;
+
+      const logsUrl = `https://api.github.com/repos/${encodeURIComponent(github_owner)}/${encodeURIComponent(github_repo)}/actions/jobs/${job.id}/logs`;
+      const logsRes = await fetch(logsUrl, { headers, redirect: 'follow' });
+      if (!logsRes.ok) {
+        return res.json({
+          ok: true,
+          failedStep,
+          lines: [
+            `Job status: ${job.status || 'unknown'} (${job.conclusion || 'running'})`,
+            failedStep ? `Failed step: ${failedStep}` : 'Logs will appear once the job finishes.',
+          ],
+        });
+      }
+
+      const rawText = await logsRes.text();
+      const cleaned = rawText
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*/, '').trimEnd())
+        .filter((line) => line.trim().length > 0);
+
+      // Extract worker output / Self-Check report / Python errors
+      const workerStartIdx = cleaned.findIndex(
+        (l) =>
+          l.includes('python3 worker/sheet_uploader.py') ||
+          l.includes('[self-check]') ||
+          l.includes('[sheet_uploader]') ||
+          l.includes('KathaFlow YouTube Auto-Uploader')
+      );
+      const relevant =
+        workerStartIdx >= 0
+          ? cleaned
+              .slice(workerStartIdx)
+              .filter(
+                (l) =>
+                  !l.startsWith('Post job cleanup') &&
+                  !l.startsWith('Cleaning up orphan') &&
+                  !l.startsWith('##[group]') &&
+                  !l.startsWith('##[endgroup]')
+              )
+              .slice(0, 65)
+          : cleaned.slice(-45);
+
+      return res.json({
+        ok: true,
+        jobName: job.name || 'upload-from-sheet',
+        conclusion: job.conclusion ?? job.status ?? 'unknown',
+        failedStep,
+        lines: relevant.length > 0 ? relevant : ['No worker output lines captured yet.'],
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load GitHub Actions logs.',
+      });
+    }
+  });
+
   // =========================================================================
   // 3. GITHUB & YOUTUBE DATA API V3 LIVE ENDPOINTS
   // =========================================================================

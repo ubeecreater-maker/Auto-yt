@@ -319,8 +319,16 @@ def upload_video_to_youtube(
 
     if thumbnail_file and thumbnail_file.exists():
         try:
-            ext = thumbnail_file.suffix.lower()
-            mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+            header_bytes = thumbnail_file.read_bytes()[:12]
+            if header_bytes.startswith(b"\xff\xd8\xff"):
+                mime = "image/jpeg"
+            elif header_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                mime = "image/png"
+            elif header_bytes[:4] == b"RIFF" and header_bytes[8:12] == b"WEBP":
+                mime = "image/webp"
+            else:
+                ext = thumbnail_file.suffix.lower()
+                mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
             youtube.thumbnails().set(
                 videoId=video_id,
                 media_body=MediaFileUpload(str(thumbnail_file), mimetype=mime),
@@ -483,8 +491,6 @@ def main() -> None:
     checks.append(("3. YouTube Project 1 (Uploads 1–6)", p1_ok, p1_msg))
     if p1_ok and p1_client is not None:
         yt_clients[1] = p1_client
-    else:
-        critical_failure = True
 
     # 4. Check YouTube Project 2 OAuth (optional if <=6 videos/day, recommended for 7-11+/day)
     p2_configured = any(
@@ -504,6 +510,9 @@ def main() -> None:
                 "Not set yet — uploads 1–6/day work with Project 1; add YOUTUBE_CLIENT_2_* for 11 videos/day.",
             )
         )
+
+    if not yt_clients:
+        critical_failure = True
 
     # 5. Inspect Sheet headers & Ready rows
     col_map = detect_column_map(values[0]) if values else detect_column_map([])
@@ -610,8 +619,8 @@ def main() -> None:
         project_num = 1 if day_count < 6 else 2
         uploads_per_date[date_key] = day_count + 1
 
-        if project_num == 2 and 2 not in yt_clients:
-            project_num = 1
+        if project_num not in yt_clients:
+            project_num = 1 if 1 in yt_clients else 2
 
         publish_iso, was_shifted = build_publish_iso(
             r["date_ist"], r["sched_time"], past_shift_index=past_shift_count

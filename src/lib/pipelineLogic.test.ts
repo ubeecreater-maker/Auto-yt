@@ -172,5 +172,30 @@ describe('Google Sheets Schema & Parsing', () => {
     assert.ok(prompt.includes('VideoQueue'));
     assert.ok(prompt.includes('Video URL / Drive Link'));
     assert.ok(prompt.includes('Thumbnail URL / Drive Link'));
+
+    const urlOnlyPrompt = buildGeminiTaskPrompt({
+      sheetTitle: '',
+      sheetUrl: 'https://docs.google.com/spreadsheets/d/1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE/edit',
+      tabName: 'VideoQueue',
+      defaultSlots: ['09:00', '20:00'],
+      channelNiche: 'Suspense',
+      language: 'Hindi',
+      dailyShorts: 1,
+      dailyFull: 1,
+    });
+    assert.ok(urlOnlyPrompt.includes('1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE'));
+  });
+
+  it('extracts and pre-configures the user master Google Sheet ID cleanly', async () => {
+    const userUrl =
+      'https://docs.google.com/spreadsheets/d/1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE/edit?gid=0#gid=0';
+    assert.equal(
+      extractSpreadsheetId(userUrl),
+      '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE'
+    );
+    const { createEmptyAutomationState, DEFAULT_SPREADSHEET_ID } = await import('./initialState');
+    const state = createEmptyAutomationState();
+    assert.equal(state.settings.spreadsheet_id, DEFAULT_SPREADSHEET_ID);
+    assert.equal(DEFAULT_SPREADSHEET_ID, '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE');
   });
 });

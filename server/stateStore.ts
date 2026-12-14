@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { ActivityLogEntry, AutomationState, EnvStatusSummary } from '../src/types/automation';
-import { createEmptyAutomationState } from '../src/lib/initialState';
+import { createEmptyAutomationState, DEFAULT_SPREADSHEET_ID } from '../src/lib/initialState';
 import { isValidGitHubSlug } from '../src/lib/sheetSchema';
 
 const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL);
@@ -60,6 +60,10 @@ export function loadAutomationState(): AutomationState {
       const raw = fs.readFileSync(STATE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as AutomationState;
       if (parsed && parsed.version === 2 && parsed.settings && Array.isArray(parsed.logs)) {
+        if (!parsed.settings.spreadsheet_id) {
+          parsed.settings.spreadsheet_id =
+            process.env.GOOGLE_SHEET_ID?.trim() || DEFAULT_SPREADSHEET_ID;
+        }
         memoryState = parsed;
         return memoryState;
       }

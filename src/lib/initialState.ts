@@ -18,6 +18,9 @@ export function createEmptyEnvStatus(): EnvStatusSummary {
   };
 }
 
+export const DEFAULT_SPREADSHEET_ID = '1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE';
+export const DEFAULT_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_SPREADSHEET_ID}/edit?gid=0#gid=0`;
+
 /**
  * 100% clean, zero-fake-data initial state.
  * Safe to run in both Node.js/Vercel serverless and browser environments.
@@ -26,7 +29,7 @@ export function createEmptyAutomationState(): AutomationState {
   return {
     version: 2,
     settings: {
-      spreadsheet_id: getServerEnv('GOOGLE_SHEET_ID'),
+      spreadsheet_id: getServerEnv('GOOGLE_SHEET_ID') || DEFAULT_SPREADSHEET_ID,
       spreadsheet_title: '',
       sheet_tab: getServerEnv('GOOGLE_SHEET_TAB') || 'VideoQueue',
       channel_niche: '',

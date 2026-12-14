@@ -86,8 +86,12 @@ export default function CommandCenter({
             </span>
             <span className="text-xs text-zinc-500">rows in Sheet</span>
           </div>
-          <div className="mt-3 text-xs text-zinc-500">
-            {sheetInfo ? `Tab: ${sheetInfo.selectedTab}` : 'No Google Sheet connected'}
+          <div className="mt-3 text-xs text-zinc-500 truncate">
+            {sheetInfo
+              ? `Tab: ${sheetInfo.selectedTab}`
+              : settings.spreadsheet_id
+                ? `Linked Sheet: ${settings.spreadsheet_id.slice(0, 12)}…`
+                : 'No Google Sheet connected'}
           </div>
         </div>
 
@@ -228,8 +232,10 @@ export default function CommandCenter({
               {sheetInfo
                 ? `${sheetInfo.spreadsheetTitle} (${rows.length} row${rows.length === 1 ? '' : 's'})`
                 : isGoogleAuthed
-                  ? `Signed in as ${googleUserEmail}. Create or connect your video queue sheet.`
-                  : 'Sign in with Google to create or link your real Google Sheet.'}
+                  ? `Signed in as ${googleUserEmail}. Ready to sync your video queue sheet.`
+                  : settings.spreadsheet_id
+                    ? `Sheet ${settings.spreadsheet_id.slice(0, 12)}… is linked. Sign in with Google to load live rows.`
+                    : 'Sign in with Google to create or link your real Google Sheet.'}
             </p>
             <button
               type="button"
@@ -300,9 +306,12 @@ export default function CommandCenter({
                 Live rows from your Google Sheet marked as &ldquo;Ready&rdquo;
               </p>
             </div>
-            {sheetInfo && (
+            {(sheetInfo || settings.spreadsheet_id) && (
               <a
-                href={sheetInfo.spreadsheetUrl}
+                href={
+                  sheetInfo?.spreadsheetUrl ||
+                  `https://docs.google.com/spreadsheets/d/${encodeURIComponent(settings.spreadsheet_id)}/edit`
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100"

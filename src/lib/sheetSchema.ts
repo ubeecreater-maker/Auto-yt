@@ -372,7 +372,9 @@ export function buildGeminiTaskPrompt(options: {
   const slotsPreview = options.defaultSlots.slice(0, Math.max(1, totalCount)).join(', ');
   const sheetRef = options.sheetTitle
     ? `"${options.sheetTitle}" (${options.sheetUrl || 'connected Google Sheet'})`
-    : 'my YouTube Automation Google Sheet';
+    : options.sheetUrl
+      ? `my YouTube Automation Google Sheet (${options.sheetUrl})`
+      : 'my YouTube Automation Google Sheet';
 
   return `Nightly YouTube Content Task (${options.channelNiche || 'Hindi Suspense & Mystery'} · ${options.language || 'Hindi / Hinglish'}):
 

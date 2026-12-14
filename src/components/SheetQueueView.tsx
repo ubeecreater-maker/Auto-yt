@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Edit3,
   ExternalLink,
@@ -98,6 +98,12 @@ export default function SheetQueueView({
   const [newSheetTitle, setNewSheetTitle] = useState('KathaFlow YouTube Automation Queue');
   const [connectError, setConnectError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (savedSpreadsheetId && !sheetInput) {
+      setSheetInput(savedSpreadsheetId);
+    }
+  }, [savedSpreadsheetId, sheetInput]);
+
   // Filters
   const [statusFilter, setStatusFilter] = useState<'ALL' | SheetRowStatus>('ALL');
   const [formatFilter, setFormatFilter] = useState<'ALL' | SheetVideoFormat>('ALL');
@@ -194,9 +200,26 @@ export default function SheetQueueView({
         <div className="space-y-1.5">
           <h2 className="text-lg font-semibold text-zinc-100">Connect Your Google Sheet</h2>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Sign in with Google to create a new 12-column automation spreadsheet or connect the sheet filled nightly by your Gemini Tasks. Zero demo data is stored here—everything syncs directly with your live Google Sheet.
+            Sign in with Google to auto-load your linked automation spreadsheet or create a new 12-column queue. Zero demo data is stored here—everything syncs directly with your live Google Sheet.
           </p>
         </div>
+        {savedSpreadsheetId && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-[#09090b] border border-zinc-800 text-xs flex flex-wrap items-center justify-between gap-2 text-left">
+            <div className="min-w-0">
+              <div className="text-zinc-500">Pre-linked Google Sheet ID (auto-loads on sign-in)</div>
+              <div className="font-mono text-zinc-200 truncate">{savedSpreadsheetId}</div>
+            </div>
+            <a
+              href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(savedSpreadsheetId)}/edit`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-violet-400 hover:text-violet-300 shrink-0"
+            >
+              <span>Open Sheet</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+          </div>
+        )}
         <div className="pt-2 flex justify-center">
           <GoogleSignInButton
             onClick={onGoogleSignIn}

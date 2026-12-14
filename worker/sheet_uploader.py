@@ -34,6 +34,7 @@ from googleapiclient.http import MediaFileUpload
 
 load_dotenv()
 
+DEFAULT_SPREADSHEET_ID = "1vcyFPKdVlmTrFmZS693RogyPLUGptKCuxkPkIVCOrBE"
 SHEETS_SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -207,9 +208,32 @@ def upload_video_to_youtube(
     return video_id
 
 
+def resolve_sheet_tab(sheets_service, spreadsheet_id: str, preferred_tab: str) -> str:
+    """Dynamically resolves the worksheet tab name so the uploader never crashes on tab name mismatches."""
+    meta = (
+        sheets_service.spreadsheets()
+        .get(spreadsheetId=spreadsheet_id, fields="sheets.properties.title")
+        .execute()
+    )
+    tabs = [
+        s.get("properties", {}).get("title", "").strip()
+        for s in meta.get("sheets", [])
+        if s.get("properties", {}).get("title", "").strip()
+    ]
+    if not tabs:
+        return preferred_tab or "VideoQueue"
+    if preferred_tab and preferred_tab in tabs:
+        return preferred_tab
+    print(f"[sheet_uploader] Tab '{preferred_tab}' not found; using first tab '{tabs[0]}'.")
+    return tabs[0]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Upload Ready Google Sheet rows to YouTube")
-    parser.add_argument("--spreadsheet-id", default=os.getenv("GOOGLE_SHEET_ID", "").strip())
+    parser.add_argument(
+        "--spreadsheet-id",
+        default=os.getenv("GOOGLE_SHEET_ID", "").strip() or DEFAULT_SPREADSHEET_ID,
+    )
     parser.add_argument("--sheet-tab", default=os.getenv("GOOGLE_SHEET_TAB", "VideoQueue").strip())
     parser.add_argument(
         "--dry-run",
@@ -222,7 +246,9 @@ def main() -> None:
         raise RuntimeError("GOOGLE_SHEET_ID is not set. Pass --spreadsheet-id or set GOOGLE_SHEET_ID secret.")
 
     sheets = build_sheets_service()
-    escaped_tab = args.sheet_tab.replace("'", "''")
+    active_tab = resolve_sheet_tab(sheets, args.spreadsheet_id, args.sheet_tab)
+    args.sheet_tab = active_tab
+    escaped_tab = active_tab.replace("'", "''")
     result = (
         sheets.spreadsheets()
         .values()

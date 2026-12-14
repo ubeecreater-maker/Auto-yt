@@ -40,7 +40,11 @@ import {
   initializeHeadersIfEmpty,
   updateSheetRow,
 } from './lib/googleSheetsClient';
-import { createEmptyAutomationState, createEmptyEnvStatus } from './lib/initialState';
+import {
+  createEmptyAutomationState,
+  createEmptyEnvStatus,
+  DEFAULT_SPREADSHEET_ID,
+} from './lib/initialState';
 import { computeSheetQuotaSummary } from './lib/sheetSchema';
 import CommandCenter from './components/CommandCenter';
 import SheetQueueView from './components/SheetQueueView';
@@ -72,6 +76,8 @@ function loadLocalFallbackState(): AutomationState {
         settings: {
           ...empty.settings,
           ...parsed.settings,
+          spreadsheet_id: parsed.settings.spreadsheet_id || empty.settings.spreadsheet_id,
+          sheet_tab: parsed.settings.sheet_tab || empty.settings.sheet_tab,
         },
         logs: Array.isArray(parsed.logs) ? parsed.logs : [],
       };
@@ -151,7 +157,10 @@ export default function App() {
         ...json.state,
         settings: {
           ...json.state.settings,
-          spreadsheet_id: json.state.settings.spreadsheet_id || local.settings.spreadsheet_id,
+          spreadsheet_id:
+            json.state.settings.spreadsheet_id ||
+            local.settings.spreadsheet_id ||
+            DEFAULT_SPREADSHEET_ID,
           spreadsheet_title: json.state.settings.spreadsheet_title || local.settings.spreadsheet_title,
           sheet_tab: json.state.settings.sheet_tab || local.settings.sheet_tab,
           channel_niche: json.state.settings.channel_niche || local.settings.channel_niche,
@@ -324,11 +333,9 @@ export default function App() {
           `Signed in as ${redirectResult.user.email || redirectResult.user.displayName || 'Google user'}.`
         );
         const local = loadLocalFallbackState();
-        if (local.settings.spreadsheet_id) {
-          await connectAndLoadSpreadsheet(
-            local.settings.spreadsheet_id,
-            local.settings.sheet_tab
-          );
+        const targetSheetId = local.settings.spreadsheet_id || DEFAULT_SPREADSHEET_ID;
+        if (targetSheetId) {
+          await connectAndLoadSpreadsheet(targetSheetId, local.settings.sheet_tab);
         }
       } catch (err) {
         if (!active) return;
@@ -369,7 +376,7 @@ export default function App() {
         `Signed in as ${result.user.email || result.user.displayName || 'Google user'}.`
       );
 
-      const savedId = serverData.state.settings.spreadsheet_id;
+      const savedId = serverData.state.settings.spreadsheet_id || DEFAULT_SPREADSHEET_ID;
       const savedTab = serverData.state.settings.sheet_tab;
       if (savedId) {
         await connectAndLoadSpreadsheet(savedId, savedTab);

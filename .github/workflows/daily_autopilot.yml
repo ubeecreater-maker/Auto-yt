@@ -59,6 +59,8 @@ jobs:
           YOUTUBE_CLIENT_2_ID: ${{ secrets.YOUTUBE_CLIENT_2_ID }}
           YOUTUBE_CLIENT_2_SECRET: ${{ secrets.YOUTUBE_CLIENT_2_SECRET }}
           YOUTUBE_CLIENT_2_REFRESH_TOKEN: ${{ secrets.YOUTUBE_CLIENT_2_REFRESH_TOKEN }}
+          INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           TARGET_ROW_INDEX: ${{ github.event.client_payload.target_row_index || github.event.inputs.target_row_index || '' }}
           CHECK_ONLY: ${{ ((github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'check-only') || (github.event_name == 'repository_dispatch' && github.event.client_payload.mode == 'check-only')) && 'true' || 'false' }}
         run: python3 worker/sheet_uploader.py

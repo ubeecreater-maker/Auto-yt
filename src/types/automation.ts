@@ -65,6 +65,7 @@ export interface EnvStatusSummary {
   youtube_project_2_configured: boolean;
   google_service_account_configured: boolean;
   google_sheet_id_env_configured: boolean;
+  instagram_configured: boolean;
 }
 
 export interface QuotaSummary {

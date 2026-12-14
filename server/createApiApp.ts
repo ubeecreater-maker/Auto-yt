@@ -686,6 +686,64 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/instagram/test', async (_req, res) => {
+    const igId = process.env.INSTAGRAM_ACCOUNT_ID?.trim();
+    const igToken = process.env.INSTAGRAM_ACCESS_TOKEN?.trim();
+
+    if (!igId || !igToken) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'Set INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN in Vercel/server env vars (and GitHub Repository Secrets for auto-posting).',
+      });
+    }
+
+    if (!/^\d{5,30}$/.test(igId)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'INSTAGRAM_ACCOUNT_ID must be your numeric Instagram Business Account ID (e.g. 1784...).',
+      });
+    }
+
+    try {
+      const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(igId)}?fields=id,username,name,followers_count`;
+      const r = await fetch(url, {
+        headers: { Authorization: `Bearer ${igToken}` },
+      });
+      const data = (await r.json()) as {
+        id?: string;
+        username?: string;
+        name?: string;
+        followers_count?: number;
+        error?: { message?: string };
+      };
+      if (!r.ok || data.error) {
+        return res.status(400).json({
+          ok: false,
+          error: data.error?.message || `Instagram Graph API returned HTTP ${r.status}.`,
+        });
+      }
+      const handle = data.username ? `@${data.username}` : data.name || igId;
+      appendActivityLog('settings', 'success', `Verified Instagram Reels account ${handle}.`);
+      return res.json({
+        ok: true,
+        id: data.id || igId,
+        username: data.username || null,
+        name: data.name || null,
+        message: `Connected to Instagram Reels: ${handle}${
+          typeof data.followers_count === 'number'
+            ? ` (${data.followers_count.toLocaleString()} followers)`
+            : ''
+        }`,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Instagram Graph API test failed.',
+      });
+    }
+  });
+
   // =========================================================================
   // 4. DUAL YOUTUBE OAUTH2 REFRESH TOKEN GENERATOR HELPER (/api/oauth)
   // =========================================================================

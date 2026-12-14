@@ -54,6 +54,12 @@ export function getEnvStatus(): EnvStatusSummary {
     google_sheet_id_env_configured: Boolean(
       process.env.GOOGLE_SHEET_ID && process.env.GOOGLE_SHEET_ID.trim().length > 10
     ),
+    instagram_configured: Boolean(
+      process.env.INSTAGRAM_ACCOUNT_ID &&
+        process.env.INSTAGRAM_ACCOUNT_ID.trim().length >= 5 &&
+        process.env.INSTAGRAM_ACCESS_TOKEN &&
+        process.env.INSTAGRAM_ACCESS_TOKEN.trim().length >= 20
+    ),
   };
 }
 

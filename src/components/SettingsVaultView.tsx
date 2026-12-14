@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileCode2,
   GitBranch,
+  Instagram,
   KeyRound,
   Save,
   Youtube,
@@ -33,6 +34,9 @@ export default function SettingsVaultView({
     loading: false,
   });
   const [youtubeTest, setYoutubeTest] = useState<{ loading: boolean; ok?: boolean; msg?: string }>({
+    loading: false,
+  });
+  const [instagramTest, setInstagramTest] = useState<{ loading: boolean; ok?: boolean; msg?: string }>({
     loading: false,
   });
 
@@ -132,6 +136,33 @@ export default function SettingsVaultView({
         loading: false,
         ok: false,
         msg: err instanceof Error ? err.message : 'YouTube Data API v3 check failed.',
+      });
+    }
+  }
+
+  async function handleTestInstagram() {
+    setInstagramTest({ loading: true });
+    try {
+      const res = await fetch('/api/instagram/test', { method: 'POST' });
+      const parsed = await parseJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!parsed.data) {
+        setInstagramTest({
+          loading: false,
+          ok: false,
+          msg: formatApiFailureMessage(parsed.status, parsed.rawText, 'Instagram Graph API check failed.'),
+        });
+        return;
+      }
+      setInstagramTest({
+        loading: false,
+        ok: parsed.ok && Boolean(parsed.data.ok),
+        msg: parsed.data.message || parsed.data.error || 'Instagram check completed.',
+      });
+    } catch (err) {
+      setInstagramTest({
+        loading: false,
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Instagram Graph API check failed.',
       });
     }
   }
@@ -247,6 +278,15 @@ export default function SettingsVaultView({
             </button>
             <button
               type="button"
+              disabled={instagramTest.loading}
+              onClick={handleTestInstagram}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+            >
+              <Instagram className="w-3.5 h-3.5 text-pink-400" aria-hidden="true" />
+              <span>{instagramTest.loading ? 'Testing Instagram...' : 'Test Instagram API'}</span>
+            </button>
+            <button
+              type="button"
               disabled={githubTest.loading}
               onClick={handleTestGithub}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium disabled:opacity-50 whitespace-nowrap"
@@ -257,10 +297,11 @@ export default function SettingsVaultView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-zinc-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 pt-2 border-t border-zinc-800/80">
           {[
             { label: 'YouTube Project 1', env: 'YOUTUBE_CLIENT_1_*', ok: envStatus.youtube_project_1_configured },
             { label: 'YouTube Project 2', env: 'YOUTUBE_CLIENT_2_*', ok: envStatus.youtube_project_2_configured },
+            { label: 'Instagram Reels', env: 'INSTAGRAM_ACCOUNT_ID / TOKEN', ok: envStatus.instagram_configured },
             { label: 'GitHub Dispatch PAT', env: 'GITHUB_PAT', ok: envStatus.github_pat_configured },
             { label: 'Worker Sheet Auth', env: 'GOOGLE_SERVICE_ACCOUNT_JSON', ok: envStatus.google_service_account_configured },
             { label: 'Default Sheet Env', env: 'GOOGLE_SHEET_ID', ok: envStatus.google_sheet_id_env_configured },
@@ -288,7 +329,7 @@ export default function SettingsVaultView({
           ))}
         </div>
 
-        {(githubTest.msg || youtubeTest.msg) && (
+        {(githubTest.msg || youtubeTest.msg || instagramTest.msg) && (
           <div className="space-y-2 text-xs">
             {youtubeTest.msg && (
               <div
@@ -299,6 +340,17 @@ export default function SettingsVaultView({
                 }`}
               >
                 {youtubeTest.msg}
+              </div>
+            )}
+            {instagramTest.msg && (
+              <div
+                className={`p-3 rounded-lg border ${
+                  instagramTest.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                }`}
+              >
+                {instagramTest.msg}
               </div>
             )}
             {githubTest.msg && (

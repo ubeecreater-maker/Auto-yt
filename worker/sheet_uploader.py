@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -339,6 +340,141 @@ def upload_video_to_youtube(
     return video_id, thumb_note
 
 
+INSTAGRAM_GRAPH_VERSION = "v21.0"
+
+
+def resolve_public_media_url(url: str) -> str:
+    """Converts a Google Drive share link into a direct HTTPS download URL for Meta Graph API."""
+    clean_url = url.strip()
+    drive_id = extract_drive_file_id(clean_url)
+    if drive_id:
+        return f"https://drive.usercontent.google.com/download?id={drive_id}&export=download&confirm=t"
+    return clean_url
+
+
+def probe_instagram_account() -> tuple[bool, str, tuple[str, str] | None]:
+    """Tests INSTAGRAM_ACCOUNT_ID and INSTAGRAM_ACCESS_TOKEN against Meta Graph API."""
+    ig_id = os.getenv("INSTAGRAM_ACCOUNT_ID", "").strip()
+    ig_token = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    if not ig_id and not ig_token:
+        return (
+            True,
+            "Not configured yet (optional) — add INSTAGRAM_ACCOUNT_ID & INSTAGRAM_ACCESS_TOKEN in GitHub Secrets to auto-post 9:16 Shorts as Reels.",
+            None,
+        )
+    if not ig_id or not ig_token:
+        missing = "INSTAGRAM_ACCOUNT_ID" if not ig_id else "INSTAGRAM_ACCESS_TOKEN"
+        return False, f"Missing GitHub Secret: {missing}", None
+
+    try:
+        resp = requests.get(
+            f"https://graph.facebook.com/{INSTAGRAM_GRAPH_VERSION}/{ig_id}",
+            params={"fields": "id,username,name", "access_token": ig_token},
+            timeout=20,
+        )
+        data = resp.json()
+        if not resp.ok or "error" in data:
+            err = data.get("error", {}).get("message", f"HTTP {resp.status_code}")
+            return False, f"Instagram Graph API error: {err[:180]}", None
+        username = data.get("username") or data.get("name") or ig_id
+        return True, f"Connected to Instagram Reels: **@{username}** (`{ig_id}`)", (ig_id, ig_token)
+    except Exception as exc:
+        return False, f"Instagram check failed: {str(exc)[:180]}", None
+
+
+def build_instagram_caption(title: str, description: str, tags: list[str]) -> str:
+    clean_title = title.replace("#Shorts", "").replace("#shorts", "").strip()
+    parts = [clean_title]
+    if description.strip():
+        parts.append(description.strip())
+    if tags:
+        hashtags = []
+        for t in tags[:12]:
+            slug = re.sub(r"[^a-zA-Z0-9_]", "", t.replace(" ", ""))
+            if slug:
+                hashtags.append(f"#{slug}")
+        if hashtags:
+            parts.append(" ".join(hashtags))
+    return "\n\n".join(p for p in parts if p)[:2180]
+
+
+def upload_reel_to_instagram(
+    ig_account_id: str,
+    ig_access_token: str,
+    video_url: str,
+    title: str,
+    description: str,
+    tags: list[str],
+) -> str:
+    """Publishes a vertical 9:16 Short as an Instagram Reel via Meta Graph API v21.0."""
+    public_video_url = resolve_public_media_url(video_url)
+    caption = build_instagram_caption(title, description, tags)
+
+    create_resp = requests.post(
+        f"https://graph.facebook.com/{INSTAGRAM_GRAPH_VERSION}/{ig_account_id}/media",
+        data={
+            "media_type": "REELS",
+            "video_url": public_video_url,
+            "caption": caption,
+            "share_to_feed": "true",
+            "access_token": ig_access_token,
+        },
+        timeout=60,
+    )
+    create_data = create_resp.json()
+    if not create_resp.ok or not create_data.get("id"):
+        err = create_data.get("error", {}).get("message", create_resp.text[:180])
+        raise RuntimeError(f"IG container error: {err}")
+
+    creation_id = create_data["id"]
+
+    # Poll until Instagram finishes downloading & encoding the video
+    for _ in range(36):
+        time.sleep(5)
+        status_resp = requests.get(
+            f"https://graph.facebook.com/{INSTAGRAM_GRAPH_VERSION}/{creation_id}",
+            params={"fields": "status_code,status", "access_token": ig_access_token},
+            timeout=30,
+        )
+        status_data = status_resp.json()
+        code = str(status_data.get("status_code", "")).upper()
+        if code == "FINISHED":
+            break
+        if code in ("ERROR", "EXPIRED"):
+            raise RuntimeError(
+                f"IG processing {code}: {status_data.get('status') or status_data}"
+            )
+    else:
+        raise RuntimeError("IG Reel processing timed out after 180s.")
+
+    pub_resp = requests.post(
+        f"https://graph.facebook.com/{INSTAGRAM_GRAPH_VERSION}/{ig_account_id}/media_publish",
+        data={
+            "creation_id": creation_id,
+            "access_token": ig_access_token,
+        },
+        timeout=60,
+    )
+    pub_data = pub_resp.json()
+    if not pub_resp.ok or not pub_data.get("id"):
+        err = pub_data.get("error", {}).get("message", pub_resp.text[:180])
+        raise RuntimeError(f"IG publish error: {err}")
+
+    media_id = pub_data["id"]
+    try:
+        link_resp = requests.get(
+            f"https://graph.facebook.com/{INSTAGRAM_GRAPH_VERSION}/{media_id}",
+            params={"fields": "permalink", "access_token": ig_access_token},
+            timeout=15,
+        )
+        permalink = link_resp.json().get("permalink")
+        if permalink:
+            return str(permalink)
+    except Exception:
+        pass
+    return f"IG:{media_id}"
+
+
 def resolve_sheet_metadata(
     sheets_service, spreadsheet_id: str, preferred_tab: str
 ) -> tuple[str, str, list[str]]:
@@ -514,6 +650,10 @@ def main() -> None:
     if not yt_clients:
         critical_failure = True
 
+    # 4b. Check Instagram Reels Auto-Poster (optional — cross-posts 9:16 Shorts automatically)
+    ig_ok, ig_msg, ig_creds = probe_instagram_account()
+    checks.append(("5. Instagram Reels Auto-Poster", ig_ok, ig_msg))
+
     # 5. Inspect Sheet headers & Ready rows
     col_map = detect_column_map(values[0]) if values else detect_column_map([])
     ready_rows: list[dict] = []
@@ -661,13 +801,30 @@ def main() -> None:
                     publish_at_iso=publish_iso,
                 )
 
+                ig_note = ""
+                is_short_format = "full" not in r["format"].lower() and "16:9" not in r["format"].lower()
+                if ig_creds is not None and is_short_format:
+                    try:
+                        ig_ref = upload_reel_to_instagram(
+                            ig_account_id=ig_creds[0],
+                            ig_access_token=ig_creds[1],
+                            video_url=video_url,
+                            title=title,
+                            description=r["description"],
+                            tags=tags,
+                        )
+                        ig_note = f" | IG Reel: {ig_ref}"
+                    except Exception as ig_exc:
+                        print(f"[sheet_uploader] IG Reel skipped for Row {idx}: {ig_exc}")
+                        ig_note = f" | IG skipped: {str(ig_exc)[:90]}"
+
                 shift_note = " (past slot auto-shifted +15m)" if was_shifted else ""
-                note = f"Scheduled via Project {project_num} ({publish_iso}){shift_note}{thumb_note}"
+                note = f"Scheduled via Project {project_num} ({publish_iso}){shift_note}{thumb_note}{ig_note}"
                 update_sheet_row_result(
                     sheets, args.spreadsheet_id, active_tab, idx, col_map, "Scheduled", video_id, note
                 )
                 extra_lines.append(
-                    f"- ✅ Row #{idx} (`{row_id}`): **{title}** -> https://youtu.be/{video_id} (Project {project_num}, `{publish_iso}`)"
+                    f"- ✅ Row #{idx} (`{row_id}`): **{title}** -> https://youtu.be/{video_id} (Project {project_num}, `{publish_iso}`){ig_note}"
                 )
                 uploaded_count += 1
         except Exception as exc:

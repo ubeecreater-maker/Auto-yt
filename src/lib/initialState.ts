@@ -15,6 +15,7 @@ export function createEmptyEnvStatus(): EnvStatusSummary {
     youtube_project_2_configured: false,
     google_service_account_configured: false,
     google_sheet_id_env_configured: false,
+    instagram_configured: false,
   };
 }
 

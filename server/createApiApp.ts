@@ -14,6 +14,7 @@ import {
 import {
   appendRowWithServiceAccount,
   batchUpdateStatusesWithServiceAccount,
+  clearAllRowsWithServiceAccount,
   clearRowWithServiceAccount,
   readSpreadsheetWithServiceAccount,
   updateRowWithServiceAccount,
@@ -165,6 +166,8 @@ export function createApiApp(): express.Express {
           return res.status(400).json({ ok: false, error: 'Valid rowIndex (2–5000) is required.' });
         }
         await clearRowWithServiceAccount(spreadsheetId, sheetTab, rowIndex);
+      } else if (action === 'clearAll') {
+        await clearAllRowsWithServiceAccount(spreadsheetId, sheetTab);
       } else if (action === 'batchStatus') {
         const rawUpdates = Array.isArray(body.updates) ? body.updates : [];
         const validUpdates: Array<{ rowIndex: number; status: SheetRowStatus }> = [];
@@ -317,6 +320,17 @@ export function createApiApp(): express.Express {
     const state = loadAutomationState();
     const next = saveAutomationState({ ...state, logs: [] });
     return res.json({ logs: next.logs });
+  });
+
+  app.post('/api/reset', (_req, res) => {
+    const state = loadAutomationState();
+    const next = saveAutomationState({
+      ...state,
+      logs: [],
+      last_dispatch_at: null,
+      last_dispatch_status: null,
+    });
+    return res.json({ ok: true, state: next });
   });
 
   // =========================================================================

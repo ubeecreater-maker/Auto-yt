@@ -55,6 +55,7 @@ interface SheetQueueViewProps {
   onUploadRow: (row: SheetVideoRow) => void;
   onRequestRetryAllFailed: () => void;
   onRequestSyncYoutubeToSheet: () => Promise<void>;
+  onRequestResetQueue: () => void;
 }
 
 const STATUS_BADGE: Record<SheetRowStatus, string> = {
@@ -105,6 +106,7 @@ export default function SheetQueueView({
   onUploadRow,
   onRequestRetryAllFailed,
   onRequestSyncYoutubeToSheet,
+  onRequestResetQueue,
 }: SheetQueueViewProps) {
   const [sheetInput, setSheetInput] = useState(savedSpreadsheetId || '');
   const [newSheetTitle, setNewSheetTitle] = useState('KathaFlow YouTube Automation Queue');
@@ -317,6 +319,18 @@ export default function SheetQueueView({
                   <span>
                     Retry {rows.filter((r) => r.status === 'Failed').length} Failed
                   </span>
+                </button>
+              )}
+              {rows.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isLoadingSheet || isDispatching}
+                  onClick={onRequestResetQueue}
+                  aria-label="Reset entire video queue for a fresh start"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 text-xs font-medium disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reset Queue</span>
                 </button>
               )}
               <button

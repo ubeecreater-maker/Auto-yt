@@ -36,7 +36,7 @@ export default function ConfirmActionModal({
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="w-full max-w-md rounded-xl bg-[#121216] border border-zinc-800 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-xl bg-[#121216] border border-zinc-800 shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-800/80 flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div
@@ -69,7 +69,7 @@ export default function ConfirmActionModal({
           {dialog.details && dialog.details.length > 0 && (
             <ul className="rounded-lg bg-[#09090b] border border-zinc-800/80 p-3 space-y-1.5 text-xs text-zinc-400">
               {dialog.details.map((line, i) => (
-                <li key={i} className="truncate">
+                <li key={i} className="break-words leading-relaxed">
                   {line}
                 </li>
               ))}

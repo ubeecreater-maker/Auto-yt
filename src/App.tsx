@@ -32,6 +32,7 @@ import {
 import {
   appendSheetRow,
   batchUpdateSheetStatuses,
+  clearAllSheetRows,
   clearSheetRow,
   createAutomationSpreadsheet,
   fetchSheetRows,
@@ -1011,6 +1012,71 @@ export default function App() {
     }
   }
 
+  function requestResetStudioQueue() {
+    const targetId = sheetInfo?.spreadsheetId || serverData.state.settings.spreadsheet_id;
+    const targetTab = sheetInfo?.selectedTab || serverData.state.settings.sheet_tab;
+    const sheetLabel = sheetInfo?.spreadsheetTitle || 'your connected Google Sheet';
+
+    setConfirmDialog({
+      title: 'Reset Studio Queue & Start Fresh?',
+      description: `This will clear all old video rows in "${sheetLabel}" (${targetTab}) and wipe dashboard Activity Logs so you can restart cleanly from Day 1.`,
+      details: [
+        `Clears all data rows (A2:L500) in tab "${targetTab}" — Row 1 column headers stay intact`,
+        `Currently ${rows.length} row(s) in queue + ${serverData.state.logs.length} activity log(s) will be cleared`,
+        'Keeps your YouTube, Instagram, GitHub, and Google Sheet API secrets 100% safe',
+        'Note: Already-uploaded YouTube videos are never deleted automatically — remove old videos in YouTube Studio if needed',
+      ],
+      confirmLabel: 'Confirm & Reset Everything',
+      tone: 'danger',
+      onConfirm: async () => {
+        if (targetId) {
+          const token = getGoogleAccessToken();
+          if (token) {
+            await clearAllSheetRows(token, targetId, targetTab);
+          } else if (hasServerSheetBridge) {
+            await mutateSheetViaServiceAccount({
+              action: 'clearAll',
+              spreadsheetId: targetId,
+              sheetTab: targetTab,
+            });
+          } else if (rows.length > 0) {
+            throw new GoogleSheetsAuthError(
+              'Please sign in with Google again to clear rows in your Google Sheet.'
+            );
+          }
+        }
+
+        try {
+          await fetch('/api/reset', { method: 'POST' });
+        } catch {
+          // Local reset still proceeds cleanly
+        }
+
+        const updatedInfo = sheetInfo
+          ? { ...sheetInfo, lastSyncedAt: new Date().toISOString() }
+          : null;
+        if (updatedInfo) {
+          setSheetInfo(updatedInfo);
+        }
+        setRows([]);
+        saveCachedSheetSnapshot(updatedInfo, []);
+
+        setServerData((prev) => {
+          const nextState: AutomationState = {
+            ...prev.state,
+            logs: [],
+            last_dispatch_at: null,
+            last_dispatch_status: null,
+          };
+          saveLocalFallbackState(nextState);
+          return { ...prev, state: nextState };
+        });
+
+        showToast('Fresh start complete! Queue & logs cleared — ready for your new videos.');
+      },
+    });
+  }
+
   const quota = useMemo(() => computeSheetQuotaSummary(rows), [rows]);
   const activeNavMeta = NAV_ITEMS.find((n) => n.key === activeTab) ?? NAV_ITEMS[0];
 
@@ -1337,6 +1403,7 @@ export default function App() {
                   onUploadRow={handleUploadSingleRow}
                   onRequestRetryAllFailed={requestRetryAllFailed}
                   onRequestSyncYoutubeToSheet={requestSyncYoutubeToSheet}
+                  onRequestResetQueue={requestResetStudioQueue}
                 />
               )}
 
@@ -1352,7 +1419,10 @@ export default function App() {
                 <SettingsVaultView
                   settings={serverData.state.settings}
                   envStatus={serverData.envStatus}
+                  rowCount={rows.length}
+                  sheetTab={sheetInfo?.selectedTab || serverData.state.settings.sheet_tab}
                   onSaveSettings={(updates) => handleSaveSettings(updates)}
+                  onRequestResetQueue={requestResetStudioQueue}
                 />
               )}
             </>

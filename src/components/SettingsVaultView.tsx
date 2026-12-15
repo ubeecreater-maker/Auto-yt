@@ -9,6 +9,7 @@ import {
   GitBranch,
   Instagram,
   KeyRound,
+  RotateCcw,
   Save,
   Youtube,
 } from 'lucide-react';
@@ -18,13 +19,19 @@ import { formatApiFailureMessage, parseJsonSafe } from '../lib/safeFetch';
 interface SettingsVaultViewProps {
   settings: SettingsConfig;
   envStatus: EnvStatusSummary;
+  rowCount: number;
+  sheetTab: string;
   onSaveSettings: (updates: Partial<SettingsConfig>) => Promise<void>;
+  onRequestResetQueue: () => void;
 }
 
 export default function SettingsVaultView({
   settings,
   envStatus,
+  rowCount,
+  sheetTab,
   onSaveSettings,
+  onRequestResetQueue,
 }: SettingsVaultViewProps) {
   const [draft, setDraft] = useState<SettingsConfig>(settings);
   const [isSaving, setIsSaving] = useState(false);
@@ -616,6 +623,29 @@ export default function SettingsVaultView({
             </div>
           </div>
         )}
+      </section>
+
+      {/* Fresh Start / Reset Studio Queue */}
+      <section className="bg-[#121216] border border-rose-500/30 rounded-xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="w-4 h-4 text-rose-400" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Fresh Start / Reset Studio Queue
+            </h3>
+          </div>
+          <p className="text-xs text-zinc-400 leading-relaxed max-w-2xl">
+            Clear all {rowCount} video row(s) in <span className="font-mono text-zinc-200">{sheetTab}</span> and wipe dashboard Activity Logs to restart cleanly from Day 1. Your Row 1 sheet headers and all YouTube, Instagram, GitHub, and Service Account secrets remain untouched.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onRequestResetQueue}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Reset Queue &amp; Start Fresh</span>
+        </button>
       </section>
 
       {/* Worker Files Summary */}

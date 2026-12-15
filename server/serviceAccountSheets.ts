@@ -313,3 +313,29 @@ export async function batchUpdateStatusesWithServiceAccount(
     throw new Error(`Google Sheets batch update error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
   }
 }
+
+export async function clearAllRowsWithServiceAccount(
+  spreadsheetIdOrUrl: string,
+  tabName: string
+): Promise<void> {
+  const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+  if (!spreadsheetId) throw new Error('Invalid Google Spreadsheet ID.');
+
+  const accessToken = await getServiceAccountAccessToken();
+  const range = encodeURIComponent(`'${escapeTabName(tabName)}'!A2:L500`);
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}:clear`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Google Sheets reset clear error (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
+}

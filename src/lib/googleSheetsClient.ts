@@ -279,6 +279,22 @@ export async function clearSheetRow(
   );
 }
 
+export async function clearAllSheetRows(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string
+): Promise<void> {
+  const range = `${escapeTabNameForRange(tabName)}!A2:L500`;
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:clear`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }
+  );
+}
+
 export async function batchUpdateSheetStatuses(
   accessToken: string,
   spreadsheetId: string,

@@ -4,7 +4,7 @@ Zero-billing, zero-fake-data architecture connecting your **Gemini Subscription 
 
 ## Daily Autonomous Flow
 1. **Nightly (Gemini Scheduled Task):** Your Gemini Task creates videos + thumbnails, uploads/shares them on Google Drive (set to *"Anyone with the link can view"*), and appends rows into your **Google Sheet (`VideoQueue` tab)** with `Status = Ready`.
-2. **Morning 07:00 AM IST (GitHub Actions Cron — `.github/workflows/daily_autopilot.yml`):** `worker/sheet_uploader.py` reads all `Ready` rows, downloads each video & thumbnail, routes uploads across **YouTube Project 1 (videos 1–6)** and **YouTube Project 2 (videos 7–11+)**, schedules them at exact IST `publishAt` times, sets custom thumbnails, and writes back `Status = Scheduled` + the real `YouTube Video ID` into the Google Sheet.
+2. **Morning 07:37 AM IST (GitHub Actions Cron — `.github/workflows/daily_autopilot.yml`, with `08:12 AM IST` backup):** `worker/sheet_uploader.py` reads all `Ready` rows, downloads each video & thumbnail, routes uploads across **YouTube Project 1 (videos 1–6)** and **YouTube Project 2 (videos 7–11+)**, schedules them at exact IST `publishAt` times, sets custom thumbnails, and writes back `Status = Scheduled` + the real `YouTube Video ID` into the Google Sheet.
 3. **24/7 Web Management Dashboard (Vercel / Netlify):** Sign in with Google to view live rows, edit titles/times/links, add or delete rows, sync live YouTube publish statuses, copy your customized Gemini Task Prompt, or trigger the uploader on demand.
 
 ---

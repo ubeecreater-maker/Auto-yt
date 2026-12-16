@@ -264,7 +264,7 @@ export default function CommandCenter({
               Gemini Tasks → Google Sheets → YouTube Auto-Uploader
             </h2>
             <p className="text-sm text-zinc-400">
-              Your nightly Gemini Task generates videos & fills your Google Sheet. GitHub Actions uploads & schedules every &ldquo;Ready&rdquo; row at 07:00 AM IST daily.
+              Your nightly Gemini Task generates videos & fills your Google Sheet. GitHub Actions uploads & schedules every &ldquo;Ready&rdquo; row at 07:37 AM IST daily.
             </p>
           </div>
 

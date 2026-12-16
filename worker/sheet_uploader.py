@@ -5,7 +5,7 @@ KathaFlow Studio — Autonomous Google Sheet -> YouTube Uploader, Scheduler & Se
 Workflow:
 1. Your nightly Gemini Scheduled Task generates videos/thumbnails and fills rows in your Google Sheet
    with Status = "Ready".
-2. This worker runs daily via GitHub Actions (07:00 AM IST) or on-demand from GitHub Actions / Dashboard.
+2. This worker runs daily via GitHub Actions (07:37 AM IST + 08:12 AM IST backup) or on-demand from GitHub Actions / Dashboard.
 3. Every run starts with a Full System Self-Check (Service Account JSON, Google Sheet read/tab access,
    column mapping, YouTube Project 1 OAuth, YouTube Project 2 OAuth) and writes a clean summary table
    directly into GitHub Actions Job Summary ($GITHUB_STEP_SUMMARY) so you can inspect everything on phone.
@@ -704,7 +704,7 @@ def main() -> None:
         (
             "6. Daily Autopilot Cron",
             True,
-            "Scheduled daily at **07:00 AM IST** (`30 1 * * *` UTC) via `.github/workflows/daily_autopilot.yml`",
+            "Scheduled daily at **07:37 AM IST** (`07 2 * * *` UTC) + **08:12 AM IST** backup (`42 2 * * *` UTC) via `.github/workflows/daily_autopilot.yml`",
         )
     )
 

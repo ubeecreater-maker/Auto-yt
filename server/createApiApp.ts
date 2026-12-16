@@ -411,6 +411,78 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.get('/api/cron', async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized cron call.' });
+    }
+
+    const state = loadAutomationState();
+    const envStatus = getEnvStatus();
+    const spreadsheetId = state.settings.spreadsheet_id;
+    const sheetTab = state.settings.sheet_tab || 'VideoQueue';
+
+    if (!spreadsheetId) {
+      return res.status(400).json({ ok: false, error: 'No spreadsheet_id configured.' });
+    }
+
+    if (envStatus.google_service_account_configured) {
+      try {
+        const sheet = await readSpreadsheetWithServiceAccount(spreadsheetId, sheetTab);
+        const readyCount = sheet.rows.filter((r) => r.status === 'Ready').length;
+        if (readyCount === 0) {
+          return res.json({
+            ok: true,
+            skipped: true,
+            reason: `0 Ready rows found in "${sheet.sheetInfo.selectedTab}".`,
+          });
+        }
+      } catch (err) {
+        return res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not inspect Sheet before cron dispatch.',
+        });
+      }
+    }
+
+    const dispatchRes = await dispatchSheetUploaderWorkflow(
+      state.settings.github_owner,
+      state.settings.github_repo,
+      {
+        triggered_by: 'vercel-cron',
+        mode: 'upload',
+        date_ist: formatIstDateString(),
+        spreadsheet_id: spreadsheetId,
+        sheet_tab: sheetTab,
+      }
+    );
+
+    if (!dispatchRes.ok) {
+      appendActivityLog('github', 'error', `Daily Vercel Cron failed: ${dispatchRes.detail}`);
+      return res
+        .status(dispatchRes.status >= 400 ? dispatchRes.status : 500)
+        .json({ ok: false, error: dispatchRes.detail });
+    }
+
+    const updated = saveAutomationState({
+      ...loadAutomationState(),
+      last_dispatch_at: new Date().toISOString(),
+      last_dispatch_status: `Daily Vercel Cron — ${dispatchRes.detail}`,
+    });
+    appendActivityLog(
+      'github',
+      'success',
+      `Daily Vercel Cron dispatched uploader to ${state.settings.github_owner}/${state.settings.github_repo}.`
+    );
+
+    return res.json({
+      ok: true,
+      dispatched: true,
+      message: dispatchRes.detail,
+      last_dispatch_at: updated.last_dispatch_at,
+    });
+  });
+
   app.get('/api/github/runs', async (_req, res) => {
     const state = loadAutomationState();
     const { github_owner, github_repo } = state.settings;

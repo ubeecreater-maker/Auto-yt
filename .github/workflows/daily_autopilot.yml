@@ -31,6 +31,10 @@ on:
         required: false
         default: ''
 
+concurrency:
+  group: youtube-sheet-uploader
+  cancel-in-progress: false
+
 jobs:
   upload-from-sheet:
     runs-on: ubuntu-latest

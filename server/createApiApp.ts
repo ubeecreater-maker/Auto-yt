@@ -445,6 +445,44 @@ export function createApiApp(): express.Express {
       }
     }
 
+    if (
+      state.settings.github_owner &&
+      state.settings.github_repo &&
+      isValidGitHubSlug(state.settings.github_owner) &&
+      isValidGitHubSlug(state.settings.github_repo)
+    ) {
+      try {
+        const ghHeaders: Record<string, string> = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'KathaFlow-Studio',
+        };
+        if (process.env.GITHUB_PAT?.trim()) {
+          ghHeaders.Authorization = `Bearer ${process.env.GITHUB_PAT.trim()}`;
+        }
+        const runsRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(state.settings.github_owner)}/${encodeURIComponent(state.settings.github_repo)}/actions/runs?per_page=3`,
+          { headers: ghHeaders }
+        );
+        if (runsRes.ok) {
+          const runsData = (await runsRes.json()) as {
+            workflow_runs?: Array<{ status?: string }>;
+          };
+          const activeRun = (runsData.workflow_runs ?? []).find(
+            (r) => r.status === 'queued' || r.status === 'in_progress' || r.status === 'waiting'
+          );
+          if (activeRun) {
+            return res.json({
+              ok: true,
+              skipped: true,
+              reason: `GitHub Actions uploader run is already ${activeRun.status}. Skipping duplicate trigger.`,
+            });
+          }
+        }
+      } catch {
+        // Non-blocking fallback — workflow concurrency group still protects against overlap
+      }
+    }
+
     const dispatchRes = await dispatchSheetUploaderWorkflow(
       state.settings.github_owner,
       state.settings.github_repo,
